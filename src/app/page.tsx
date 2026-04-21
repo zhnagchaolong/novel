@@ -8,24 +8,32 @@ import {
   Trash2,
   Library,
   Settings2,
-  Check,
   FolderOpen,
   BookmarkPlus,
   Plus,
+  BookMarked,
 } from 'lucide-react';
 import { SearchBar } from '@/components/search-bar';
 import { BookCard } from '@/components/book-card';
+import { CoverCard } from '@/components/cover-card';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { GroupManager } from '@/components/group-manager';
 import { useAppStore } from '@/lib/store';
 import { encodeBase64Url } from '@/lib/codec';
+import { deriveCoverUrl } from '@/lib/cover';
 import type { SearchResult } from '@/types';
-
-type TabKey = 'search' | 'history' | 'shelf';
+import type { TabKey } from '@/lib/store';
 
 export default function Home() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<TabKey>('search');
+  const lastActiveTab = useAppStore((state) => state.lastActiveTab);
+  const setLastActiveTab = useAppStore((state) => state.setLastActiveTab);
+  const [activeTab, setActiveTabState] = useState<TabKey>(lastActiveTab);
+
+  const setActiveTab = useCallback((tab: TabKey) => {
+    setActiveTabState(tab);
+    setLastActiveTab(tab);
+  }, [setLastActiveTab]);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,11 +56,17 @@ export default function Home() {
   const batchUpdateGroup = useAppStore((state) => state.batchUpdateGroup);
   const deleteGroup = useAppStore((state) => state.deleteGroup);
 
+  const searchHistory = useAppStore((state) => state.searchHistory);
+  const addSearchHistory = useAppStore((state) => state.addSearchHistory);
+  const removeSearchHistory = useAppStore((state) => state.removeSearchHistory);
+  const clearSearchHistory = useAppStore((state) => state.clearSearchHistory);
+
   const handleSearch = useCallback(async (query: string) => {
     setLoading(true);
     setError(null);
     setSearched(true);
     setActiveTab('search');
+    addSearchHistory(query);
 
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
@@ -69,7 +83,7 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [addSearchHistory]);
 
   const handleBookClick = useCallback(
     (book: SearchResult) => {
@@ -140,6 +154,20 @@ export default function Home() {
     return counts;
   }, [shelf, shelfGroups]);
 
+  const getShelfCover = useCallback(
+    (bookUrl: string) => {
+      return shelf.find((s) => s.bookUrl === bookUrl)?.cover;
+    },
+    [shelf]
+  );
+
+  const getShelfAuthor = useCallback(
+    (bookUrl: string) => {
+      return shelf.find((s) => s.bookUrl === bookUrl)?.author;
+    },
+    [shelf]
+  );
+
   const tabs: { key: TabKey; label: string; icon: typeof Clock; count?: number }[] = [
     { key: 'search', label: '搜索', icon: BookOpen, count: searched ? results.length : undefined },
     { key: 'history', label: '最近阅读', icon: Clock, count: history.length || undefined },
@@ -158,7 +186,14 @@ export default function Home() {
 
       {/* Search Section */}
       <section className="px-4 pt-6 pb-4">
-        <SearchBar onSearch={handleSearch} loading={loading} className="w-full max-w-lg" />
+        <SearchBar
+          onSearch={handleSearch}
+          loading={loading}
+          className="w-full max-w-lg"
+          history={searchHistory}
+          onRemoveHistory={removeSearchHistory}
+          onClearHistory={clearSearchHistory}
+        />
         {error && (
           <div className="mt-3 text-sm text-destructive bg-destructive/10 px-4 py-2 rounded-md text-center max-w-lg mx-auto">
             {error}
@@ -225,7 +260,7 @@ export default function Home() {
 
         {/* === History === */}
         {activeTab === 'history' && (
-          <div className="space-y-3">
+          <div className="space-y-4">
             {history.length > 0 ? (
               <>
                 <div className="flex items-center justify-between">
@@ -249,78 +284,58 @@ export default function Home() {
                     </button>
                   )}
                 </div>
-                <div className="space-y-2">
+
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
                   {history.map((item) => {
                     const isSelected = selected.has(item.bookUrl);
                     const inShelf = shelf.some((s) => s.bookUrl === item.bookUrl);
+                    const cover = item.cover || getShelfCover(item.bookUrl) || deriveCoverUrl(item.bookUrl);
                     return (
-                      <div
-                        key={item.bookUrl}
-                        onClick={() => {
-                          if (managing) {
-                            toggleSelect(item.bookUrl);
-                          } else {
-                            handleHistoryClick(item.chapterUrl);
-                          }
-                        }}
-                        className={`w-full text-left group flex items-start gap-3 p-3 rounded-lg border transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-primary/10 border-primary/30'
-                            : 'bg-card border-border/40 hover:bg-accent'
-                        }`}
-                      >
-                        {managing && (
-                          <div
-                            className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center mt-0.5 transition-colors ${
-                              isSelected
-                                ? 'bg-primary border-primary'
-                                : 'border-muted-foreground/30'
-                            }`}
-                          >
-                            {isSelected && <Check className="w-3 h-3 text-primary-foreground" />}
-                          </div>
-                        )}
-                        <div className="flex-1 min-w-0 space-y-0.5">
-                          <h3 className="text-sm font-medium text-foreground truncate">
-                            {item.bookTitle}
-                          </h3>
-                          <p className="text-xs text-muted-foreground truncate">
-                            读至: {item.chapterTitle}
-                          </p>
-                          <p className="text-[10px] text-muted-foreground/60">{item.author}</p>
-                        </div>
+                      <div key={item.bookUrl} className="relative group">
+                        <CoverCard
+                          cover={cover}
+                          title={item.bookTitle}
+                          subtitle={item.author || getShelfAuthor(item.bookUrl) || '未知作者'}
+                          progressText={item.chapterTitle || undefined}
+                          onClick={() => {
+                            if (managing) {
+                              toggleSelect(item.bookUrl);
+                            } else {
+                              handleHistoryClick(item.chapterUrl);
+                            }
+                          }}
+                          managing={managing}
+                          selected={isSelected}
+                        />
                         {!managing && (
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!inShelf) {
+                          <div className="absolute top-1 left-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            {!inShelf && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   addToShelf({
                                     bookUrl: item.bookUrl,
                                     bookTitle: item.bookTitle,
                                     author: item.author,
                                   });
-                                }
-                              }}
-                              className={`p-1.5 rounded-md transition-colors ${
-                                inShelf
-                                  ? 'text-muted-foreground cursor-default'
-                                  : 'hover:bg-primary/10 hover:text-primary'
-                              }`}
-                              aria-label={inShelf ? '已在书架' : '加入书架'}
-                              title={inShelf ? '已在书架' : '加入书架'}
-                            >
-                              <BookmarkPlus className="w-3.5 h-3.5" />
-                            </button>
+                                }}
+                                className="p-1 rounded-md bg-background/80 backdrop-blur-sm hover:bg-primary/10 hover:text-primary transition-colors"
+                                aria-label="加入书架"
+                                title="加入书架"
+                              >
+                                <BookmarkPlus className="w-3 h-3" />
+                              </button>
+                            )}
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
                                 removeFromHistory(item.bookUrl);
                               }}
-                              className="p-1.5 rounded-md hover:bg-destructive/10 hover:text-destructive transition-colors"
+                              className="p-1 rounded-md bg-background/80 backdrop-blur-sm hover:bg-destructive/10 hover:text-destructive transition-colors"
                               aria-label="删除记录"
+                              title="删除记录"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3 h-3" />
                             </button>
                           </div>
                         )}
@@ -393,62 +408,53 @@ export default function Home() {
               )}
             </div>
 
-            {/* Shelf List */}
+            {/* Shelf Grid */}
             {filteredShelf.length > 0 ? (
-              <div className="space-y-2">
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
                 {filteredShelf.map((item) => {
                   const isSelected = selected.has(item.bookUrl);
+                  const remaining =
+                    item.totalChapters && item.currentChapterIndex !== undefined
+                      ? Math.max(0, item.totalChapters - item.currentChapterIndex - 1)
+                      : undefined;
+                  const progressText =
+                    item.currentChapterTitle
+                      ? item.currentChapterTitle
+                      : item.latestChapter
+                        ? `最新: ${item.latestChapter}`
+                        : undefined;
+
                   return (
-                    <div
-                      key={item.bookUrl}
-                      onClick={() => {
-                        if (managing) {
-                          toggleSelect(item.bookUrl);
-                        } else {
-                          router.push(`/book/${encodeBase64Url(item.bookUrl)}`);
-                        }
-                      }}
-                      className={`w-full text-left group flex items-start gap-3 p-3 rounded-lg border transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-primary/10 border-primary/30'
-                          : 'bg-card border-border/40 hover:bg-accent'
-                      }`}
-                    >
-                      {managing && (
-                        <div
-                          className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center mt-0.5 transition-colors ${
-                            isSelected
-                              ? 'bg-primary border-primary'
-                              : 'border-muted-foreground/30'
-                          }`}
-                        >
-                          {isSelected && <Check className="w-3 h-3 text-primary-foreground" />}
-                        </div>
-                      )}
-                      <div className="flex-1 min-w-0 space-y-0.5">
-                        <h3 className="text-sm font-medium text-foreground truncate">
-                          {item.bookTitle}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">{item.author}</p>
-                        {item.latestChapter && (
-                          <p className="text-[10px] text-muted-foreground/60 truncate">
-                            最新: {item.latestChapter}
-                          </p>
-                        )}
-                        <span className="inline-block text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground mt-1">
-                          {item.group}
-                        </span>
-                      </div>
+                    <div key={item.bookUrl} className="relative group">
+                      <CoverCard
+                        cover={item.cover || deriveCoverUrl(item.bookUrl)}
+                        title={item.bookTitle}
+                        subtitle={item.author || '未知作者'}
+                        badge={remaining !== undefined && remaining > 0 ? `剩 ${remaining} 章` : undefined}
+                        progressText={progressText}
+                        onClick={() => {
+                          if (managing) {
+                            toggleSelect(item.bookUrl);
+                          } else if (item.currentChapterUrl) {
+                            router.push(`/read/${encodeBase64Url(item.currentChapterUrl)}`);
+                          } else {
+                            router.push(`/book/${encodeBase64Url(item.bookUrl)}`);
+                          }
+                        }}
+                        managing={managing}
+                        selected={isSelected}
+                      />
                       {!managing && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             removeFromShelf(item.bookUrl);
                           }}
-                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-destructive/10 hover:text-destructive transition-all shrink-0"
+                          className="absolute top-1 left-1 p-1 rounded-md bg-background/80 backdrop-blur-sm opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive transition-all"
                           aria-label="移出书架"
+                          title="移出书架"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>
@@ -457,6 +463,7 @@ export default function Home() {
               </div>
             ) : (
               <div className="text-center py-16 text-muted-foreground/50 text-sm space-y-2">
+                <BookMarked className="w-8 h-8 mx-auto text-muted-foreground/30" />
                 <p>书架为空</p>
                 <p className="text-xs">搜索书籍并点击"加入书架"即可收藏</p>
               </div>

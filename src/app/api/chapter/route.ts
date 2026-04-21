@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchHtml, loadCheerio, sanitizeParagraphs } from '@/lib/fetcher';
+import { getSource } from '@/lib/source';
 import type { ChapterData } from '@/types';
 
 export { type ChapterData };
+
+const source = getSource();
 
 const AD_PATTERNS = [
   /最新网址：.*?\s*/gi,
@@ -102,7 +105,7 @@ export async function GET(request: NextRequest) {
     const pageTitle = $('title').text().trim();
     const { bookTitle, chapterTitle } = extractChapterTitle(pageTitle);
 
-    const $content = $('#content');
+    const $content = $(source.selectors.chapterContent);
     if (!$content.length) {
       return NextResponse.json(
         { error: '未找到章节正文，请检查链接或更换来源' },
@@ -154,7 +157,7 @@ export async function GET(request: NextRequest) {
     let nextUrl: string | null = null;
     let tocUrl: string | null = null;
 
-    const $nav = $('.bottem1 a, .bottem a, #footlink a, .link a');
+    const $nav = $(source.selectors.chapterNav);
     $nav.each((_, el) => {
       const $a = $(el);
       const text = $a.text().trim();

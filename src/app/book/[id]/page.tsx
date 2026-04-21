@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, User, BookOpen, BookmarkPlus, BookmarkCheck } from 'lucide-react';
 import { decodeBase64Url } from '@/lib/codec';
+import { proxyImage } from '@/lib/image-proxy';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChapterList } from '@/components/chapter-list';
 import { useAppStore } from '@/lib/store';
@@ -115,9 +116,18 @@ export default function BookPage({ params }: BookPageProps) {
       <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
         {/* Book Info */}
         <section className="flex gap-4">
-          <div className="shrink-0 w-20 h-28 rounded-lg bg-muted flex items-center justify-center">
+          <div className="shrink-0 w-20 h-28 rounded-lg bg-muted flex items-center justify-center overflow-hidden">
             {loading ? (
               <Skeleton className="w-full h-full rounded-lg" />
+            ) : bookData?.cover ? (
+              <img
+                src={proxyImage(bookData.cover)}
+                alt={bookData.title}
+                className="w-full h-full object-cover"
+                onError={(e) => {
+                  (e.target as HTMLImageElement).style.display = 'none';
+                }}
+              />
             ) : (
               <BookOpen className="w-8 h-8 text-muted-foreground/30" />
             )}
@@ -151,6 +161,7 @@ export default function BookPage({ params }: BookPageProps) {
                           bookUrl: bookData.url,
                           bookTitle: bookData.title,
                           author: bookData.author,
+                          cover: bookData.cover,
                           latestChapter: chapters[chapters.length - 1]?.title,
                         });
                       }

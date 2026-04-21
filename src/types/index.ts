@@ -16,7 +16,7 @@ export interface ChapterItem {
 export interface BookData {
   title: string;
   author: string;
-  cover?: string;
+  cover: string;
   intro: string;
   url: string;
   chapters: ChapterItem[];

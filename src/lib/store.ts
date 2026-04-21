@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 
 export type Theme = 'light' | 'sepia' | 'dark';
 export type FontFamily = 'sans' | 'serif';
+export type TabKey = 'search' | 'history' | 'shelf';
 
 export interface ReadingHistoryItem {
   bookUrl: string;
@@ -22,6 +23,10 @@ export interface ShelfItem {
   cover?: string;
   group: string;
   addedAt: number;
+  totalChapters?: number;
+  currentChapterUrl?: string;
+  currentChapterTitle?: string;
+  currentChapterIndex?: number;
 }
 
 export interface ReaderSettings {
@@ -34,8 +39,10 @@ export interface ReaderSettings {
 interface AppState {
   settings: ReaderSettings;
   history: ReadingHistoryItem[];
+  searchHistory: string[];
   shelf: ShelfItem[];
   shelfGroups: string[];
+  lastActiveTab: TabKey;
   setTheme: (theme: Theme) => void;
   setFontSize: (size: number) => void;
   setFontFamily: (family: FontFamily) => void;
@@ -43,13 +50,18 @@ interface AppState {
   addToHistory: (item: ReadingHistoryItem) => void;
   removeFromHistory: (bookUrl: string) => void;
   clearHistory: () => void;
+  addSearchHistory: (query: string) => void;
+  removeSearchHistory: (query: string) => void;
+  clearSearchHistory: () => void;
   addToShelf: (item: Omit<ShelfItem, 'addedAt' | 'group'>) => void;
   removeFromShelf: (bookUrl: string) => void;
   updateShelfGroup: (bookUrl: string, group: string) => void;
+  updateShelfProgress: (bookUrl: string, progress: Partial<Pick<ShelfItem, 'totalChapters' | 'currentChapterUrl' | 'currentChapterTitle' | 'currentChapterIndex'>>) => void;
   createGroup: (name: string) => void;
   deleteGroup: (name: string) => void;
   batchRemoveFromShelf: (bookUrls: string[]) => void;
   batchUpdateGroup: (bookUrls: string[], group: string) => void;
+  setLastActiveTab: (tab: TabKey) => void;
 }
 
 const DEFAULT_SETTINGS: ReaderSettings = {
@@ -68,6 +80,8 @@ export const useAppStore = create<AppState>()(
       history: [],
       shelf: [],
       shelfGroups: DEFAULT_GROUPS,
+      searchHistory: [],
+      lastActiveTab: 'search',
 
       setTheme: (theme) =>
         set((state) => ({
@@ -97,6 +111,19 @@ export const useAppStore = create<AppState>()(
         })),
       clearHistory: () => set({ history: [] }),
 
+      addSearchHistory: (query: string) =>
+        set((state) => {
+          const trimmed = query.trim();
+          if (!trimmed) return state;
+          const filtered = state.searchHistory.filter((h) => h !== trimmed);
+          return { searchHistory: [trimmed, ...filtered].slice(0, 20) };
+        }),
+      removeSearchHistory: (query: string) =>
+        set((state) => ({
+          searchHistory: state.searchHistory.filter((h) => h !== query),
+        })),
+      clearSearchHistory: () => set({ searchHistory: [] }),
+
       addToShelf: (item) =>
         set((state) => {
           if (state.shelf.some((s) => s.bookUrl === item.bookUrl)) return state;
@@ -115,6 +142,12 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           shelf: state.shelf.map((s) =>
             s.bookUrl === bookUrl ? { ...s, group } : s
+          ),
+        })),
+      updateShelfProgress: (bookUrl, progress) =>
+        set((state) => ({
+          shelf: state.shelf.map((s) =>
+            s.bookUrl === bookUrl ? { ...s, ...progress } : s
           ),
         })),
       createGroup: (name) =>
@@ -142,6 +175,7 @@ export const useAppStore = create<AppState>()(
             bookUrls.includes(s.bookUrl) ? { ...s, group } : s
           ),
         })),
+      setLastActiveTab: (lastActiveTab) => set({ lastActiveTab }),
     }),
     {
       name: 'minimal-reader-storage',
@@ -150,6 +184,8 @@ export const useAppStore = create<AppState>()(
         history: state.history,
         shelf: state.shelf,
         shelfGroups: state.shelfGroups,
+        searchHistory: state.searchHistory,
+        lastActiveTab: state.lastActiveTab,
       }),
       version: 2,
       migrate: (persistedState: unknown, version: number) => {

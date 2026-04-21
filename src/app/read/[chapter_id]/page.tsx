@@ -43,6 +43,8 @@ export default function ReadPage({ params }: ReadPageProps) {
   const setFontFamily = useAppStore((state) => state.setFontFamily);
   const setLineHeight = useAppStore((state) => state.setLineHeight);
   const addToHistory = useAppStore((state) => state.addToHistory);
+  const shelf = useAppStore((state) => state.shelf);
+  const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
 
   const mainRef = useRef<HTMLElement>(null);
 
@@ -80,14 +82,39 @@ export default function ReadPage({ params }: ReadPageProps) {
 
         // Save reading progress
         if (data.bookTitle && data.title) {
+          const tocUrl = data.tocUrl || '';
+          const shelfItem = shelf.find((s) => s.bookUrl === tocUrl);
           addToHistory({
-            bookUrl: data.tocUrl || '',
+            bookUrl: tocUrl,
             bookTitle: data.bookTitle,
-            author: '',
+            author: shelfItem?.author || '',
             chapterUrl: data.url,
             chapterTitle: data.title,
             timestamp: Date.now(),
           });
+
+          // Update shelf progress if book is in shelf
+          if (shelfItem && tocUrl) {
+            // Fetch toc to find chapter index
+            fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`)
+              .then((res) => res.json())
+              .then((bookData) => {
+                if (bookData.chapters) {
+                  const idx = bookData.chapters.findIndex(
+                    (c: ChapterItem) => c.url === data.url
+                  );
+                  updateShelfProgress(tocUrl, {
+                    totalChapters: bookData.chapters.length,
+                    currentChapterUrl: data.url,
+                    currentChapterTitle: data.title,
+                    currentChapterIndex: idx >= 0 ? idx : undefined,
+                  });
+                }
+              })
+              .catch(() => {
+                // Silently fail
+              });
+          }
         }
       } catch {
         setError('网络异常，请重试');
@@ -217,9 +244,19 @@ export default function ReadPage({ params }: ReadPageProps) {
             <ArrowLeft className="w-4 h-4 text-muted-foreground" />
           </button>
           <div className="flex-1 min-w-0 text-center">
-            <p className="text-xs text-muted-foreground truncate">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (chapter?.tocUrl) {
+                  router.push(`/book/${encodeBase64Url(chapter.tocUrl)}`);
+                }
+              }}
+              className="text-xs text-muted-foreground truncate hover:text-primary transition-colors block w-full"
+              aria-label="进入书籍详情"
+              title="进入书籍详情"
+            >
               {chapter?.bookTitle}
-            </p>
+            </button>
             <p className="text-sm font-medium text-foreground truncate">
               {loading ? '加载中...' : chapter?.title}
             </p>

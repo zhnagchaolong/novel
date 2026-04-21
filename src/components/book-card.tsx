@@ -2,6 +2,7 @@
 
 import { BookOpen, User, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { proxyImage } from '@/lib/image-proxy';
 import type { SearchResult } from '@/types';
 
 interface BookCardProps {
@@ -21,8 +22,20 @@ export function BookCard({ book, onClick, className }: BookCardProps) {
         className
       )}
     >
-      <div className="shrink-0 w-12 h-16 rounded bg-muted flex items-center justify-center">
-        <BookOpen className="w-5 h-5 text-muted-foreground/50" />
+      <div className="shrink-0 w-12 h-16 rounded bg-muted flex items-center justify-center overflow-hidden">
+        {book.cover ? (
+          <img
+            src={proxyImage(book.cover)}
+            alt={book.title}
+            className="w-full h-full object-cover"
+            loading="lazy"
+            onError={(e) => {
+              (e.target as HTMLImageElement).style.display = 'none';
+            }}
+          />
+        ) : (
+          <BookOpen className="w-5 h-5 text-muted-foreground/50" />
+        )}
       </div>
       <div className="flex-1 min-w-0 space-y-1">
         <h3 className="font-medium text-foreground truncate group-hover:text-primary transition-colors">

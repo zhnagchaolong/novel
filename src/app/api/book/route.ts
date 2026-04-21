@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchHtml, loadCheerio } from '@/lib/fetcher';
 import { encodeBase64Url } from '@/lib/codec';
+import { getSource } from '@/lib/source';
 import type { BookData, ChapterItem } from '@/types';
 
 export { type BookData, type ChapterItem };
+
+const source = getSource();
 
 function toAbsoluteUrl(href: string, base: string): string {
   if (href.startsWith('http')) return href;
@@ -30,7 +33,7 @@ export async function GET(request: NextRequest) {
     const html = await fetchHtml(url);
     const $ = loadCheerio(html);
 
-    const title = $('#info h1').text().trim();
+    const title = $(source.selectors.bookTitle).text().trim();
     if (!title) {
       return NextResponse.json(
         { error: '未找到书籍信息，请检查链接是否正确' },
@@ -40,7 +43,7 @@ export async function GET(request: NextRequest) {
 
     // Extract author from "作者：xxx" text
     let author = '';
-    $('#info p').each((_, el) => {
+    $(source.selectors.bookAuthor).each((_, el) => {
       const text = $(el).text().trim();
       const match = text.match(/作\s*者[：:]\s*(.+)/);
       if (match) {
@@ -48,11 +51,27 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    const intro = $('#intro')
+    const intro = $(source.selectors.bookIntro)
       .text()
       .replace(/手机阅读.*免费阅读/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
+
+    let cover = $(source.selectors.bookCover).attr('src') || '';
+    // Normalize cover URL: resolve relative paths, force https, unify domain aliases
+    if (cover) {
+      if (!cover.startsWith('http')) {
+        cover = new URL(cover, url).href;
+      }
+      // Force https to avoid mixed-content in browser
+      cover = cover.replace(/^http:/, 'https:');
+      // Unify domain aliases (e.g. xbiqugu.la -> xbiquge.la)
+      if (source.domainAliases) {
+        for (const alias of source.domainAliases) {
+          cover = cover.replace(new RegExp(`https://(www\\.)?${alias.replace(/\./g, '\\.')}`, 'g'), source.base);
+        }
+      }
+    }
 
     const chapters: ChapterItem[] = [];
     const seen = new Set<string>();
@@ -80,33 +99,20 @@ export async function GET(request: NextRequest) {
       });
     };
 
-    // Strategy 1: Standard dd-based chapter list
-    extractChapters('#list dd a');
+    // Strategy 1: Primary chapter selector
+    extractChapters(source.selectors.chapterList);
 
     // Strategy 2: Fallback selectors for different DOM structures
-    if (chapters.length < 5) {
-      extractChapters('#catalog a');
-    }
-    if (chapters.length < 5) {
-      extractChapters('.catalog li a');
-    }
-    if (chapters.length < 5) {
-      extractChapters('#mlist a');
-    }
-    if (chapters.length < 5) {
-      extractChapters('.chapter-item a');
-    }
-
-    // Strategy 3: For volume-based books where chapters are <a> directly under <dl>
-    // but not wrapped in <dd>, e.g. <dl><dt>Vol1</dt><a>Ch1</a><a>Ch2</a>...</dl>
-    if (chapters.length < 5) {
-      extractChapters('#list a');
+    for (const fallback of source.selectors.chapterFallbacks) {
+      if (chapters.length >= 5) break;
+      extractChapters(fallback);
     }
 
     return NextResponse.json({
       bookData: {
         title,
         author,
+        cover,
         intro,
         url,
       },
