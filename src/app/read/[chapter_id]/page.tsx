@@ -280,7 +280,7 @@ export default function ReadPage({ params }: ReadPageProps) {
     >
       {/* === Header === */}
       <header
-        className={`fixed top-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 transition-transform duration-300 ease-out ${
+        className={`fixed top-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 transition-transform duration-300 ease-out safe-area-top ${
           showControls ? 'translate-y-0' : '-translate-y-full'
         }`}
       >
@@ -381,7 +381,7 @@ export default function ReadPage({ params }: ReadPageProps) {
 
       {/* === Footer Controls === */}
       <footer
-        className={`fixed bottom-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-t border-border/40 transition-transform duration-300 ease-out ${
+        className={`fixed bottom-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-t border-border/40 transition-transform duration-300 ease-out safe-area-bottom ${
           showControls ? 'translate-y-0' : 'translate-y-full'
         }`}
       >

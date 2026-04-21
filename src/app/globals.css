@@ -110,11 +110,35 @@
   body {
     @apply bg-background text-foreground transition-colors duration-300;
     font-family: var(--font-sans);
+    /* 屏蔽点击文字不小心全段复制变蓝的尴尬 */
+    -webkit-user-select: none;
+    user-select: none;
+    /* 去除非按钮元素长按弹出的悬浮菜单 */
+    -webkit-touch-callout: none;
+    /* 下拉回弹手感强化 */
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: none;
   }
 
   html {
     scroll-behavior: smooth;
   }
+}
+
+/* 阅读器内允许文本选择 */
+.reader-text {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* 安全区域适配（刘海屏 / Home Indicator） */
+.safe-area-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-area-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 16px);
 }
 
 /* ============================================

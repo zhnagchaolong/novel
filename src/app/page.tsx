@@ -205,7 +205,7 @@ export default function Home() {
   return (
     <main className="min-h-screen flex flex-col">
       {/* Header */}
-      <header className="sticky top-0 z-20 bg-background/80 backdrop-blur-sm border-b border-border/40">
+      <header className="sticky top-0 z-20 bg-background/80 backdrop-blur-sm border-b border-border/40 safe-area-top">
         <div className="max-w-2xl mx-auto px-4 h-12 flex items-center justify-between">
           <h1 className="text-sm font-medium text-foreground">极简小说阅读器</h1>
           <ThemeToggle size="sm" />
@@ -502,7 +502,7 @@ export default function Home() {
 
       {/* Batch Operation Bar */}
       {managing && selected.size > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-t border-border/40">
+        <div className="fixed bottom-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-t border-border/40 safe-area-bottom">
           <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button

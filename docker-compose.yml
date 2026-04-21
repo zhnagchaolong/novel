@@ -1,0 +1,15 @@
+version: '3.8'
+
+services:
+  minireader:
+    container_name: minimal_reader_web
+    build:
+      context: . # 定位构建基准为现在的绝对目录
+      dockerfile: Dockerfile
+    image: minimal_reader_image:1.0
+    restart: always # OOM或者异常崩溃自动从墓地爬起来，保持不间断服务！
+    ports:
+      - "3000:3000" # 将真机的 3000 指路给你容器内开出的 3000
+    environment:
+      - TZ=Asia/Shanghai
+    # 如果项目中用了其他的环境变量在 .env 可以在这里加上去，没有就不写。
