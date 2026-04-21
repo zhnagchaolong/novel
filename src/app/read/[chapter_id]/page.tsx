@@ -43,6 +43,7 @@ export default function ReadPage({ params }: ReadPageProps) {
   const setFontFamily = useAppStore((state) => state.setFontFamily);
   const setLineHeight = useAppStore((state) => state.setLineHeight);
   const addToHistory = useAppStore((state) => state.addToHistory);
+  const updateHistoryAuthor = useAppStore((state) => state.updateHistoryAuthor);
   const shelf = useAppStore((state) => state.shelf);
   const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
 
@@ -93,12 +94,19 @@ export default function ReadPage({ params }: ReadPageProps) {
             timestamp: Date.now(),
           });
 
-          // Update shelf progress if book is in shelf
-          if (shelfItem && tocUrl) {
-            // Fetch toc to find chapter index
+          // Fetch book data to get author and update shelf progress
+          if (tocUrl) {
             fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`)
               .then((res) => res.json())
               .then((bookData) => {
+                const author = bookData.bookData?.author || '';
+
+                // Update history author if missing
+                if (author) {
+                  updateHistoryAuthor(tocUrl, author);
+                }
+
+                // Update shelf progress
                 if (bookData.chapters) {
                   const idx = bookData.chapters.findIndex(
                     (c: ChapterItem) => c.url === data.url
@@ -109,6 +117,11 @@ export default function ReadPage({ params }: ReadPageProps) {
                     currentChapterTitle: data.title,
                     currentChapterIndex: idx >= 0 ? idx : undefined,
                   });
+                }
+
+                // Update shelf author if missing
+                if (author && shelfItem && !shelfItem.author) {
+                  updateShelfProgress(tocUrl, { author });
                 }
               })
               .catch(() => {

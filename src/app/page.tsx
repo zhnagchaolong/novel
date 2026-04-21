@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Clock,
@@ -60,6 +60,8 @@ export default function Home() {
   const addSearchHistory = useAppStore((state) => state.addSearchHistory);
   const removeSearchHistory = useAppStore((state) => state.removeSearchHistory);
   const clearSearchHistory = useAppStore((state) => state.clearSearchHistory);
+  const updateHistoryAuthor = useAppStore((state) => state.updateHistoryAuthor);
+  const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
 
   const handleSearch = useCallback(async (query: string) => {
     setLoading(true);
@@ -167,6 +169,32 @@ export default function Home() {
     },
     [shelf]
   );
+
+  // Auto-fill missing authors for shelf and history items
+  useEffect(() => {
+    const itemsWithoutAuthor = [
+      ...shelf.filter((s) => !s.author).map((s) => ({ type: 'shelf' as const, bookUrl: s.bookUrl })),
+      ...history.filter((h) => !h.author).map((h) => ({ type: 'history' as const, bookUrl: h.bookUrl })),
+    ];
+
+    // Deduplicate by bookUrl
+    const uniqueUrls = Array.from(new Set(itemsWithoutAuthor.map((i) => i.bookUrl)));
+
+    for (const bookUrl of uniqueUrls) {
+      fetch(`/api/book?url=${encodeURIComponent(bookUrl)}`)
+        .then((res) => res.json())
+        .then((data) => {
+          const author = data.bookData?.author;
+          if (author) {
+            updateShelfProgress(bookUrl, { author });
+            updateHistoryAuthor(bookUrl, author);
+          }
+        })
+        .catch(() => {
+          // Silently fail
+        });
+    }
+  }, [shelf, history, updateShelfProgress, updateHistoryAuthor]);
 
   const tabs: { key: TabKey; label: string; icon: typeof Clock; count?: number }[] = [
     { key: 'search', label: '搜索', icon: BookOpen, count: searched ? results.length : undefined },

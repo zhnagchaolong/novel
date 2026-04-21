@@ -56,7 +56,8 @@ interface AppState {
   addToShelf: (item: Omit<ShelfItem, 'addedAt' | 'group'>) => void;
   removeFromShelf: (bookUrl: string) => void;
   updateShelfGroup: (bookUrl: string, group: string) => void;
-  updateShelfProgress: (bookUrl: string, progress: Partial<Pick<ShelfItem, 'totalChapters' | 'currentChapterUrl' | 'currentChapterTitle' | 'currentChapterIndex'>>) => void;
+  updateShelfProgress: (bookUrl: string, progress: Partial<Pick<ShelfItem, 'totalChapters' | 'currentChapterUrl' | 'currentChapterTitle' | 'currentChapterIndex' | 'author'>>) => void;
+  updateHistoryAuthor: (bookUrl: string, author: string) => void;
   createGroup: (name: string) => void;
   deleteGroup: (name: string) => void;
   batchRemoveFromShelf: (bookUrls: string[]) => void;
@@ -176,6 +177,12 @@ export const useAppStore = create<AppState>()(
           ),
         })),
       setLastActiveTab: (lastActiveTab) => set({ lastActiveTab }),
+      updateHistoryAuthor: (bookUrl, author) =>
+        set((state) => ({
+          history: state.history.map((h) =>
+            h.bookUrl === bookUrl ? { ...h, author } : h
+          ),
+        })),
     }),
     {
       name: 'minimal-reader-storage',
