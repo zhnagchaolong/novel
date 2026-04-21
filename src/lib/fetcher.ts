@@ -54,6 +54,7 @@ export async function fetchHtml(url: string): Promise<string> {
     }
 
     return html;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } catch (err: any) {
     clearTimeout(timeout);
     if (err.name === 'AbortError') {

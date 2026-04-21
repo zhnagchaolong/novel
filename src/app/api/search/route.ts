@@ -62,7 +62,7 @@ export async function GET(request: NextRequest) {
       count: results.length,
       results,
     });
-  } catch (err: any) {
+  } catch (err:unknown) {
     console.error('[API /search]', err);
     return NextResponse.json(
       {

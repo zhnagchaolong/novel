@@ -66,6 +66,7 @@ export function SearchBar({
             setQuery('');
           }}
           className="absolute right-11 top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-muted transition-colors"
+          aria-label="清除"
         >
           <X className="w-3.5 h-3.5 text-muted-foreground" />
         </button>

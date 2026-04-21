@@ -37,20 +37,51 @@ function cleanAdText(text: string): string {
 }
 
 function extractChapterTitle(pageTitle: string): { bookTitle: string; chapterTitle: string } {
-  // Typical format: "圣墟 第二章 后文明时代_玄幻小说_香书小说"
-  const parts = pageTitle.split(/[_\-|]/);
-  const mainPart = parts[0]?.trim() || pageTitle;
+  // Supported formats:
+  //   Normal:   "斗破苍穹 第一章 陨落的天才_玄幻小说_香书小说"
+  //   Volume:   "诡秘之主_小丑 第一章 绯红_玄幻小说_香书小说"
+  const parts = pageTitle.split(/[_\-|]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) {
+    return { bookTitle: pageTitle, chapterTitle: pageTitle };
+  }
 
-  // Try to split by space: "BookName ChapterName"
-  const spaceIdx = mainPart.indexOf(' ');
-  if (spaceIdx > 0) {
+  const chapterPattern = /第[一二三四五六七八九十百千零\d\s]+章|第[一二三四五六七八九十百千零\d\s]+节|第[一二三四五六七八九十百千零\d\s]+回/;
+
+  // Find the part that contains chapter indicator
+  let chapterIdx = -1;
+  for (let i = 0; i < parts.length; i++) {
+    if (chapterPattern.test(parts[i])) {
+      chapterIdx = i;
+      break;
+    }
+  }
+
+  if (chapterIdx === 0) {
+    // "BookName 第X章 xxx" — split by first space
+    const first = parts[0];
+    const spaceIdx = first.indexOf(' ');
+    if (spaceIdx > 0) {
+      return {
+        bookTitle: first.slice(0, spaceIdx).trim(),
+        chapterTitle: first.slice(spaceIdx + 1).trim(),
+      };
+    }
+    return { bookTitle: first, chapterTitle: first };
+  }
+
+  if (chapterIdx > 0) {
+    // "BookName_Volume 第X章 xxx" — volume-based book
     return {
-      bookTitle: mainPart.slice(0, spaceIdx).trim(),
-      chapterTitle: mainPart.slice(spaceIdx + 1).trim(),
+      bookTitle: parts[0],
+      chapterTitle: parts[chapterIdx],
     };
   }
 
-  return { bookTitle: mainPart, chapterTitle: mainPart };
+  // Fallback: no chapter marker found
+  if (parts.length >= 2) {
+    return { bookTitle: parts[0], chapterTitle: parts[1] };
+  }
+  return { bookTitle: parts[0], chapterTitle: parts[0] };
 }
 
 export async function GET(request: NextRequest) {
@@ -157,7 +188,7 @@ export async function GET(request: NextRequest) {
       tocUrl,
       url,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('[API /chapter]', err);
     return NextResponse.json(
       {

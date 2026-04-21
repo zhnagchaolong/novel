@@ -2,10 +2,12 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, User, BookOpen } from 'lucide-react';
+import { ArrowLeft, User, BookOpen, BookmarkPlus, BookmarkCheck } from 'lucide-react';
 import { decodeBase64Url } from '@/lib/codec';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChapterList } from '@/components/chapter-list';
+import { useAppStore } from '@/lib/store';
+import { ThemeToggle } from '@/components/theme-toggle';
 import type { BookData, ChapterItem } from '@/types';
 
 interface BookPageProps {
@@ -19,6 +21,11 @@ export default function BookPage({ params }: BookPageProps) {
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const shelf = useAppStore((state) => state.shelf);
+  const addToShelf = useAppStore((state) => state.addToShelf);
+  const removeFromShelf = useAppStore((state) => state.removeFromShelf);
+  const isInShelf = bookData ? shelf.some((s) => s.bookUrl === bookData.url) : false;
 
   useEffect(() => {
     params.then(({ id }) => {
@@ -88,16 +95,20 @@ export default function BookPage({ params }: BookPageProps) {
     <main className="min-h-screen">
       {/* Header */}
       <header className="sticky top-0 z-10 bg-background/80 backdrop-blur-sm border-b border-border/40">
-        <div className="max-w-3xl mx-auto px-4 h-12 flex items-center gap-3">
-          <button
-            onClick={handleBack}
-            className="p-1.5 rounded-md hover:bg-accent transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4 text-muted-foreground" />
-          </button>
-          <span className="text-sm font-medium text-foreground truncate">
-            {loading ? '加载中...' : bookData?.title}
-          </span>
+        <div className="max-w-3xl mx-auto px-4 h-12 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <button
+              onClick={handleBack}
+              className="p-1.5 rounded-md hover:bg-accent transition-colors shrink-0"
+              aria-label="返回"
+            >
+              <ArrowLeft className="w-4 h-4 text-muted-foreground" />
+            </button>
+            <span className="text-sm font-medium text-foreground truncate">
+              {loading ? '加载中...' : bookData?.title}
+            </span>
+          </div>
+          <ThemeToggle size="sm" />
         </div>
       </header>
 
@@ -130,6 +141,35 @@ export default function BookPage({ params }: BookPageProps) {
                 <p className="text-sm text-muted-foreground/80 leading-relaxed line-clamp-4">
                   {bookData?.intro || '暂无简介'}
                 </p>
+                {!loading && bookData && (
+                  <button
+                    onClick={() => {
+                      if (isInShelf) {
+                        removeFromShelf(bookData.url);
+                      } else {
+                        addToShelf({
+                          bookUrl: bookData.url,
+                          bookTitle: bookData.title,
+                          author: bookData.author,
+                          latestChapter: chapters[chapters.length - 1]?.title,
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors mt-2"
+                  >
+                    {isInShelf ? (
+                      <>
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                        已在书架
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        加入书架
+                      </>
+                    )}
+                  </button>
+                )}
               </>
             )}
           </div>

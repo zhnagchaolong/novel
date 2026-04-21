@@ -97,7 +97,6 @@ export default function ReadPage({ params }: ReadPageProps) {
     }
 
     fetchChapter();
-    setShowControls(false);
     window.scrollTo(0, 0);
   }, [chapterUrl, addToHistory]);
 
@@ -150,6 +149,7 @@ export default function ReadPage({ params }: ReadPageProps) {
   const navigateToChapter = useCallback(
     (url: string | null) => {
       if (!url) return;
+      setShowControls(false);
       const id = encodeBase64Url(url);
       router.push(`/read/${id}`);
     },
@@ -243,11 +243,10 @@ export default function ReadPage({ params }: ReadPageProps) {
           <div className="space-y-6 py-8">
             <div className="h-6 w-2/3 bg-muted rounded animate-pulse mx-auto" />
             <div className="space-y-4">
-              {Array.from({ length: 12 }).map((_, i) => (
+              {['w-[72%]','w-[85%]','w-[68%]','w-[90%]','w-[75%]','w-[88%]','w-[70%]','w-[82%]','w-[77%]','w-[93%]','w-[65%]','w-[80%]'].map((w, i) => (
                 <div
                   key={i}
-                  className="h-4 bg-muted rounded animate-pulse"
-                  style={{ width: `${70 + ((i * 13) % 30)}%` }}
+                  className={`h-4 bg-muted rounded animate-pulse ${w}`}
                 />
               ))}
             </div>
@@ -318,7 +317,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                   navigateToChapter(chapter?.prevUrl ?? null);
                 }}
                 disabled={!chapter?.prevUrl || loading}
-                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 上一章
@@ -329,7 +328,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                   navigateToChapter(chapter?.nextUrl ?? null);
                 }}
                 disabled={!chapter?.nextUrl || loading}
-                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
               >
                 下一章
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -347,7 +346,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                   e.stopPropagation();
                   setFontSize(Math.max(12, settings.fontSize - 2));
                 }}
-                className="p-1.5 rounded-md bg-muted hover:bg-accent transition-colors"
+                className="p-1.5 rounded-md bg-muted hover:bg-border transition-colors"
                 aria-label="减小字号"
               >
                 <Minus className="w-3 h-3" />
@@ -360,7 +359,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                   e.stopPropagation();
                   setFontSize(Math.min(32, settings.fontSize + 2));
                 }}
-                className="p-1.5 rounded-md bg-muted hover:bg-accent transition-colors"
+                className="p-1.5 rounded-md bg-muted hover:bg-border transition-colors"
                 aria-label="增大字号"
               >
                 <Plus className="w-3 h-3" />
@@ -373,7 +372,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                 e.stopPropagation();
                 setFontFamily(settings.fontFamily === 'serif' ? 'sans' : 'serif');
               }}
-              className="text-xs px-2 py-1 rounded-md bg-muted hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+              className="text-xs px-2 py-1 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors"
             >
               {settings.fontFamily === 'serif' ? '宋体' : '黑体'}
             </button>
@@ -391,7 +390,7 @@ export default function ReadPage({ params }: ReadPageProps) {
                   className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${
                     settings.lineHeight === h
                       ? 'bg-primary text-primary-foreground'
-                      : 'bg-muted text-muted-foreground hover:bg-accent'
+                      : 'bg-muted text-muted-foreground hover:bg-border'
                   }`}
                 >
                   {h}
