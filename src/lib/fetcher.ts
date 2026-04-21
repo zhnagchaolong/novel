@@ -1,0 +1,90 @@
+import * as cheerio from 'cheerio';
+
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.0',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.0',
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.0',
+];
+
+function getRandomUA() {
+  return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+}
+
+export class FetcherError extends Error {
+  constructor(
+    message: string,
+    public status?: number,
+    public url?: string
+  ) {
+    super(message);
+    this.name = 'FetcherError';
+  }
+}
+
+export async function fetchHtml(url: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': getRandomUA(),
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        Connection: 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+      },
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      throw new FetcherError(
+        `请求失败: HTTP ${res.status}`,
+        res.status,
+        url
+      );
+    }
+
+    const html = await res.text();
+    if (!html || html.length < 100) {
+      throw new FetcherError('返回内容为空或过小', res.status, url);
+    }
+
+    return html;
+  } catch (err: any) {
+    clearTimeout(timeout);
+    if (err.name === 'AbortError') {
+      throw new FetcherError('请求超时，请重试', undefined, url);
+    }
+    if (err instanceof FetcherError) throw err;
+    throw new FetcherError(
+      err.message || '网络请求异常，请检查链接或更换节点',
+      undefined,
+      url
+    );
+  }
+}
+
+export function loadCheerio(html: string) {
+  return cheerio.load(html);
+}
+
+export function sanitizeText(text: string): string {
+  return text
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/（本章完）/g, '')
+    .replace(/www\..*?\.com/gi, '')
+    .replace(/笔趣阁/g, '')
+    .replace(/请记住本书首发域名.*?。/g, '')
+    .trim();
+}
+
+export function sanitizeParagraphs(paragraphs: string[]): string[] {
+  return paragraphs
+    .map((p) => sanitizeText(p))
+    .filter((p) => p.length > 0 && !/^\s*第[一二三四五六七八九十百千零\d]+章/.test(p));
+}

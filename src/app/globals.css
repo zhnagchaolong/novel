@@ -1,26 +1,170 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+@custom-variant dark (&:is(.dark *));
+@custom-variant sepia (&:is(.sepia *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-destructive: var(--destructive);
+  --font-sans: var(--font-sans);
+  --font-serif: var(--font-serif);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* ============================================
+   极简小说阅读器 - 全局主题变量
+   ============================================ */
+
+:root,
+.light {
+  --background: #FAFAFA;
+  --foreground: #333333;
+  --muted: #F0F0F0;
+  --muted-foreground: #888888;
+  --border: #E5E5E5;
+  --input: #E5E5E5;
+  --ring: #333333;
+  --primary: #333333;
+  --primary-foreground: #FAFAFA;
+  --secondary: #F0F0F0;
+  --secondary-foreground: #333333;
+  --accent: #F0F0F0;
+  --accent-foreground: #333333;
+  --popover: #FFFFFF;
+  --popover-foreground: #333333;
+  --card: #FFFFFF;
+  --card-foreground: #333333;
+  --destructive: #DC2626;
+  --radius: 0.5rem;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "SimSun", "STSong", "FangSong", "Songti SC", serif;
+}
+
+.sepia {
+  --background: #F4F0EB;
+  --foreground: #433422;
+  --muted: #E8E0D4;
+  --muted-foreground: #8C7B6B;
+  --border: #D9CFC2;
+  --input: #D9CFC2;
+  --ring: #433422;
+  --primary: #433422;
+  --primary-foreground: #F4F0EB;
+  --secondary: #E8E0D4;
+  --secondary-foreground: #433422;
+  --accent: #E8E0D4;
+  --accent-foreground: #433422;
+  --popover: #F4F0EB;
+  --popover-foreground: #433422;
+  --card: #F4F0EB;
+  --card-foreground: #433422;
+  --destructive: #B91C1C;
+}
+
+.dark {
+  --background: #121212;
+  --foreground: #A0A0A0;
+  --muted: #1E1E1E;
+  --muted-foreground: #666666;
+  --border: #2A2A2A;
+  --input: #2A2A2A;
+  --ring: #A0A0A0;
+  --primary: #A0A0A0;
+  --primary-foreground: #121212;
+  --secondary: #1E1E1E;
+  --secondary-foreground: #A0A0A0;
+  --accent: #1E1E1E;
+  --accent-foreground: #A0A0A0;
+  --popover: #1E1E1E;
+  --popover-foreground: #A0A0A0;
+  --card: #1E1E1E;
+  --card-foreground: #A0A0A0;
+  --destructive: #EF4444;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground transition-colors duration-300;
+    font-family: var(--font-sans);
+  }
+
+  html {
+    scroll-behavior: smooth;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* ============================================
+   阅读器排版工具类
+   ============================================ */
+
+.reader-container {
+  max-width: 800px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.reader-text {
+  line-height: var(--reader-line-height, 1.8);
+  font-size: var(--reader-font-size, 18px);
+  font-family: var(--reader-font-family, var(--font-serif));
+  text-align: justify;
+  word-break: break-all;
+}
+
+.reader-text p {
+  text-indent: 2em;
+  margin-bottom: 1.5em;
+}
+
+.reader-text p:last-child {
+  margin-bottom: 0;
+}
+
+/* 滚动条极简样式 */
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--muted-foreground);
+  border-radius: 3px;
+  opacity: 0.3;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  opacity: 0.5;
+}
+
+/* 选中文字颜色 */
+::selection {
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
