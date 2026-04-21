@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
+import { get, set, del } from 'idb-keyval';
 
 export type Theme = 'light' | 'sepia' | 'dark';
 export type FontFamily = 'sans' | 'serif';
@@ -73,6 +74,23 @@ const DEFAULT_SETTINGS: ReaderSettings = {
 };
 
 const DEFAULT_GROUPS = ['默认'];
+
+// IndexedDB storage engine for Zustand persist (bypasses 5MB localStorage limit)
+const idbStorage: StateStorage = {
+  getItem: async (name: string): Promise<string | null> => {
+    if (typeof window === 'undefined') return null;
+    const value = await get(name);
+    return value ?? null;
+  },
+  setItem: async (name: string, value: string): Promise<void> => {
+    if (typeof window === 'undefined') return;
+    await set(name, value);
+  },
+  removeItem: async (name: string): Promise<void> => {
+    if (typeof window === 'undefined') return;
+    await del(name);
+  },
+};
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -186,6 +204,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'minimal-reader-storage',
+      storage: createJSONStorage(() => idbStorage),
       partialize: (state) => ({
         settings: state.settings,
         history: state.history,

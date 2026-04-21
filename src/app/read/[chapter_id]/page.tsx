@@ -22,6 +22,9 @@ import { encodeBase64Url, decodeBase64Url } from '@/lib/codec';
 import { useAppStore } from '@/lib/store';
 import type { ChapterData, ChapterItem } from '@/types';
 
+// L1 runtime chapter cache — destroyed on page reload, 0ms hit for pre-fetched chapters
+const l1ChapterCache = new Map<string, ChapterData>();
+
 interface ReadPageProps {
   params: Promise<{ chapter_id: string }>;
 }
@@ -66,79 +69,115 @@ export default function ReadPage({ params }: ReadPageProps) {
   useEffect(() => {
     if (!chapterUrl) return;
 
-    async function fetchChapter() {
+    async function fetchChapter(targetUrl: string) {
+      // 1. L1 cache hit — instant render
+      if (l1ChapterCache.has(targetUrl)) {
+        const cached = l1ChapterCache.get(targetUrl)!;
+        setChapter(cached);
+        setLoading(false);
+        return cached;
+      }
+
       setLoading(true);
       setError(null);
 
       try {
-        const res = await fetch(`/api/chapter?url=${encodeURIComponent(chapterUrl)}`);
+        const res = await fetch(`/api/chapter?url=${encodeURIComponent(targetUrl)}`);
         const data = await res.json();
 
         if (!res.ok) {
           setError(data.error || '获取章节失败');
-          return;
+          return null;
         }
 
         setChapter(data);
-
-        // Save reading progress
-        if (data.bookTitle && data.title) {
-          const tocUrl = data.tocUrl || '';
-          const shelfItem = shelf.find((s) => s.bookUrl === tocUrl);
-          addToHistory({
-            bookUrl: tocUrl,
-            bookTitle: data.bookTitle,
-            author: shelfItem?.author || '',
-            chapterUrl: data.url,
-            chapterTitle: data.title,
-            timestamp: Date.now(),
-          });
-
-          // Fetch book data to get author and update shelf progress
-          if (tocUrl) {
-            fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`)
-              .then((res) => res.json())
-              .then((bookData) => {
-                const author = bookData.bookData?.author || '';
-
-                // Update history author if missing
-                if (author) {
-                  updateHistoryAuthor(tocUrl, author);
-                }
-
-                // Update shelf progress
-                if (bookData.chapters) {
-                  const idx = bookData.chapters.findIndex(
-                    (c: ChapterItem) => c.url === data.url
-                  );
-                  updateShelfProgress(tocUrl, {
-                    totalChapters: bookData.chapters.length,
-                    currentChapterUrl: data.url,
-                    currentChapterTitle: data.title,
-                    currentChapterIndex: idx >= 0 ? idx : undefined,
-                  });
-                }
-
-                // Update shelf author if missing
-                if (author && shelfItem && !shelfItem.author) {
-                  updateShelfProgress(tocUrl, { author });
-                }
-              })
-              .catch(() => {
-                // Silently fail
-              });
-          }
-        }
+        return data;
       } catch {
         setError('网络异常，请重试');
+        return null;
       } finally {
         setLoading(false);
       }
     }
 
-    fetchChapter();
+    let isSubscribed = true;
+
+    fetchChapter(chapterUrl).then((data) => {
+      if (!isSubscribed || !data) return;
+
+      // Persist reading progress via store snapshot (isolates from React deps)
+      if (data.bookTitle && data.title) {
+        const tocUrl = data.tocUrl || '';
+        const store = useAppStore.getState();
+        const shelfItem = store.shelf.find((s) => s.bookUrl === tocUrl);
+
+        store.addToHistory({
+          bookUrl: tocUrl,
+          bookTitle: data.bookTitle,
+          author: shelfItem?.author || '',
+          chapterUrl: data.url,
+          chapterTitle: data.title,
+          timestamp: Date.now(),
+        });
+
+        if (tocUrl) {
+          fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`)
+            .then((res) => res.json())
+            .then((bookData) => {
+              const author = bookData.bookData?.author || '';
+              if (author) store.updateHistoryAuthor(tocUrl, author);
+              if (bookData.chapters) {
+                const idx = bookData.chapters.findIndex(
+                  (c: ChapterItem) => c.url === data.url
+                );
+                store.updateShelfProgress(tocUrl, {
+                  totalChapters: bookData.chapters.length,
+                  currentChapterUrl: data.url,
+                  currentChapterTitle: data.title,
+                  currentChapterIndex: idx >= 0 ? idx : undefined,
+                });
+              }
+              if (author && shelfItem && !shelfItem.author) {
+                store.updateShelfProgress(tocUrl, { author });
+              }
+            })
+            .catch(() => {
+              // Silently fail
+            });
+        }
+      }
+
+      // 2. Pre-fetch next chapter when browser is idle
+      if (data.nextUrl) {
+        const doPrefetch = () => {
+          if (l1ChapterCache.has(data.nextUrl!)) return;
+          fetch(`/api/chapter?url=${encodeURIComponent(data.nextUrl!)}`)
+            .then((r) => r.json())
+            .then((prefetchData) => {
+              if (prefetchData && !prefetchData.error) {
+                l1ChapterCache.set(data.nextUrl!, prefetchData);
+              }
+            })
+            .catch(() => {
+              // Silently fail
+            });
+        };
+
+        if ('requestIdleCallback' in window) {
+          window.requestIdleCallback(doPrefetch, { timeout: 2000 });
+        } else {
+          setTimeout(doPrefetch, 500);
+        }
+      }
+    });
+
     window.scrollTo(0, 0);
-  }, [chapterUrl, addToHistory]);
+
+    return () => {
+      isSubscribed = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapterUrl]);
 
   // Fetch TOC when drawer opens
   useEffect(() => {
