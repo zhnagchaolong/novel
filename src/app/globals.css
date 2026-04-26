@@ -26,6 +26,8 @@
   --color-destructive: var(--destructive);
   --font-sans: var(--font-sans);
   --font-serif: var(--font-serif);
+  --font-kai: var(--font-kai);
+  --font-fang: var(--font-fang);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -58,6 +60,8 @@
   --radius: 0.5rem;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   --font-serif: "Noto Serif SC", "Source Han Serif SC", "SimSun", "STSong", "FangSong", "Songti SC", serif;
+  --font-kai: "KaiTi", "STKaiti", "BiauKai", "楷体", "华文楷体", serif;
+  --font-fang: "FangSong", "STFangsong", "仿宋", "华文仿宋", serif;
 }
 
 .sepia {
@@ -108,21 +112,19 @@
   }
 
   body {
-    @apply bg-background text-foreground transition-colors duration-300;
+    @apply bg-background text-foreground;
     font-family: var(--font-sans);
     /* 屏蔽点击文字不小心全段复制变蓝的尴尬 */
     -webkit-user-select: none;
     user-select: none;
     /* 去除非按钮元素长按弹出的悬浮菜单 */
     -webkit-touch-callout: none;
-    /* 下拉回弹手感强化 */
-    -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: none;
   }
 
-  html {
-    scroll-behavior: smooth;
-  }
+  /* scroll-behavior: smooth is intentionally omitted;
+     programmatic scrolls (restore position, navigate chapters)
+     should be instant to avoid jarring animations. */
 }
 
 /* 阅读器内允许文本选择 */
@@ -162,10 +164,19 @@
 .reader-text p {
   text-indent: 2em;
   margin-bottom: 1.5em;
+  /* Reduce paint cost during theme switches by skipping off-screen paragraphs */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3em;
 }
 
 .reader-text p:last-child {
   margin-bottom: 0;
+}
+
+/* Temporarily disable content-visibility during scroll restoration so
+   all paragraphs have real layout height for accurate positioning. */
+.restoring-scroll .reader-text p {
+  content-visibility: visible !important;
 }
 
 /* 滚动条极简样式 */

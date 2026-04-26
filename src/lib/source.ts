@@ -1,11 +1,31 @@
-// 数据源配置 — 可扩展多个镜像站，按顺序 fallback
-export const SOURCES = [
+export interface SourceConfig {
+  id: string;
+  name: string;
+  base: string;
+  domainAliases: string[];
+  searchPath: string;
+  searchKeyName?: string;
+  searchMethod?: 'get' | 'post';
+  selectors: {
+    searchResultRow: string;
+    bookTitle: string;
+    bookAuthor: string;
+    bookIntro: string;
+    bookCover: string;
+    chapterList: string;
+    chapterFallbacks: string[];
+    chapterContent: string;
+    chapterNav: string;
+  };
+}
+
+export const BUILTIN_SOURCES: SourceConfig[] = [
   {
-    name: 'xbiquge',
-    base: 'https://www.xbiquge.la',
+    id: 'xbiqugu',
+    name: '新笔趣阁',
+    base: 'http://www.xbiqugu.la',
     domainAliases: ['www.xbiqugu.la', 'xbiqugu.la'],
     searchPath: '/modules/article/waps.php',
-    // 各页面对应的选择器配置，不同站点结构不同
     selectors: {
       searchResultRow: 'table.grid tr',
       bookTitle: '#info h1',
@@ -20,13 +40,51 @@ export const SOURCES = [
   },
 ];
 
-export const DEFAULT_SOURCE = SOURCES[0];
+const sourceMap = new Map<string, SourceConfig>();
+for (const s of BUILTIN_SOURCES) {
+  sourceMap.set(s.id, s);
+}
 
-// 从环境变量读取自定义源（高级用户可自行部署反向代理）
-export function getSource() {
-  const envBase = process.env.NOVEL_SOURCE_BASE;
-  if (envBase) {
-    return { ...DEFAULT_SOURCE, base: envBase };
+export function getSource(id?: string): SourceConfig | null {
+  if (!id) {
+    const envBase = process.env.NOVEL_SOURCE_BASE;
+    if (envBase) {
+      return { ...BUILTIN_SOURCES[0], base: envBase };
+    }
+    return BUILTIN_SOURCES[0];
   }
-  return DEFAULT_SOURCE;
+  return sourceMap.get(id) ?? null;
+}
+
+export function registerCustomSource(source: SourceConfig): void {
+  sourceMap.set(source.id, source);
+}
+
+export function unregisterCustomSource(id: string): void {
+  const builtin = BUILTIN_SOURCES.find((s) => s.id === id);
+  if (!builtin) {
+    sourceMap.delete(id);
+  }
+}
+
+export function getAllSources(): SourceConfig[] {
+  return Array.from(sourceMap.values());
+}
+
+export function isValidSourceUrl(url: string, source: SourceConfig): boolean {
+  try {
+    const urlObj = new URL(url);
+    const host = urlObj.hostname.toLowerCase();
+    const baseHost = new URL(source.base).hostname.toLowerCase();
+    if (host === baseHost) return true;
+    if (source.domainAliases?.some((alias) => {
+      const a = alias.toLowerCase();
+      return host === a || host.endsWith(`.${a}`);
+    })) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }

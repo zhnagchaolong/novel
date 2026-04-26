@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchHtml, loadCheerio } from '@/lib/fetcher';
 import { encodeBase64Url } from '@/lib/codec';
-import { getSource } from '@/lib/source';
+import { getSource, registerCustomSource, isValidSourceUrl } from '@/lib/source';
+import type { SourceConfig } from '@/lib/source';
 import type { BookData, ChapterItem } from '@/types';
 
 export { type BookData, type ChapterItem };
 
-const source = getSource();
+
 
 function toAbsoluteUrl(href: string, base: string): string {
   if (href.startsWith('http')) return href;
@@ -21,10 +22,38 @@ function toAbsoluteUrl(href: string, base: string): string {
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url')?.trim();
+  const sourceId = searchParams.get('source')?.trim();
 
   if (!url) {
     return NextResponse.json(
       { error: '请提供小说链接' },
+      { status: 400 }
+    );
+  }
+
+  let source = getSource(sourceId || undefined);
+  if (!source) {
+    const configParam = searchParams.get('sourceConfig');
+    if (configParam) {
+      try {
+        const custom = JSON.parse(configParam) as SourceConfig;
+        registerCustomSource(custom);
+        source = getSource(sourceId || undefined);
+      } catch {
+        // ignore invalid config
+      }
+    }
+  }
+  if (!source) {
+    return NextResponse.json(
+      { error: '未知的书源' },
+      { status: 400 }
+    );
+  }
+
+  if (!isValidSourceUrl(url, source)) {
+    return NextResponse.json(
+      { error: '无效的请求地址' },
       { status: 400 }
     );
   }
@@ -121,10 +150,7 @@ export async function GET(request: NextRequest) {
   } catch (err: unknown) {
     console.error('[API /book]', err);
     return NextResponse.json(
-      {
-        error: '获取来源失败，请重试或更换节点',
-        detail: err instanceof Error ? err.message : String(err),
-      },
+      { error: '获取来源失败，请重试或更换节点' },
       { status: 502 }
     );
   }

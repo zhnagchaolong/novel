@@ -31,7 +31,7 @@ export function CoverCard({
     <button
       onClick={onClick}
       className={cn(
-        'group relative flex flex-col gap-2 text-left rounded-lg transition-colors',
+        'group relative flex flex-col gap-2 text-left rounded-lg transition-colors w-full min-w-0',
         managing && 'cursor-pointer',
         !managing && 'cursor-pointer',
         selected ? 'ring-2 ring-primary ring-offset-1' : 'hover:bg-accent/50',

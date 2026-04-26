@@ -6,6 +6,8 @@ RUN apk update && apk upgrade --no-cache
 # 阶层二：仅拉取环境中的依赖阶段——极其高效利用Docker缓存的奥义！
 FROM base AS deps
 RUN apk add --no-cache libc6-compat
+RUN apk add --no-cache libc6-compat ca-certificates \
+    && update-ca-certificates
 WORKDIR /app
 
 # 把所有可能影响到依赖包安装的文件通通先扔进来

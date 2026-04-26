@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { get, set, del } from 'idb-keyval';
+import { BUILTIN_SOURCES, type SourceConfig } from './source';
 
 export type Theme = 'light' | 'sepia' | 'dark';
-export type FontFamily = 'sans' | 'serif';
+export type FontFamily = 'sans' | 'serif' | 'kai' | 'fang';
 export type TabKey = 'search' | 'history' | 'shelf';
 
 export interface ReadingHistoryItem {
@@ -14,6 +15,7 @@ export interface ReadingHistoryItem {
   chapterTitle: string;
   cover?: string;
   timestamp: number;
+  sourceId?: string;
 }
 
 export interface ShelfItem {
@@ -28,13 +30,20 @@ export interface ShelfItem {
   currentChapterUrl?: string;
   currentChapterTitle?: string;
   currentChapterIndex?: number;
+  sourceId?: string;
 }
+
+export type BlockRule = {
+  text: string;
+  mode: 'keyword' | 'phrase';
+};
 
 export interface ReaderSettings {
   theme: Theme;
   fontSize: number;
   fontFamily: FontFamily;
   lineHeight: number;
+  blockRules: BlockRule[];
 }
 
 interface AppState {
@@ -48,6 +57,9 @@ interface AppState {
   setFontSize: (size: number) => void;
   setFontFamily: (family: FontFamily) => void;
   setLineHeight: (height: number) => void;
+  addBlockRule: (rule: BlockRule) => void;
+  removeBlockRule: (text: string) => void;
+  setBlockRules: (rules: BlockRule[]) => void;
   addToHistory: (item: ReadingHistoryItem) => void;
   removeFromHistory: (bookUrl: string) => void;
   clearHistory: () => void;
@@ -57,13 +69,25 @@ interface AppState {
   addToShelf: (item: Omit<ShelfItem, 'addedAt' | 'group'>) => void;
   removeFromShelf: (bookUrl: string) => void;
   updateShelfGroup: (bookUrl: string, group: string) => void;
-  updateShelfProgress: (bookUrl: string, progress: Partial<Pick<ShelfItem, 'totalChapters' | 'currentChapterUrl' | 'currentChapterTitle' | 'currentChapterIndex' | 'author'>>) => void;
+  updateShelfProgress: (bookUrl: string, progress: Partial<Pick<ShelfItem, 'totalChapters' | 'currentChapterUrl' | 'currentChapterTitle' | 'currentChapterIndex' | 'author' | 'latestChapter'>>) => void;
   updateHistoryAuthor: (bookUrl: string, author: string) => void;
   createGroup: (name: string) => void;
   deleteGroup: (name: string) => void;
   batchRemoveFromShelf: (bookUrls: string[]) => void;
   batchUpdateGroup: (bookUrls: string[], group: string) => void;
   setLastActiveTab: (tab: TabKey) => void;
+  readingPositions: Record<string, number>;
+  setReadingPosition: (chapterUrl: string, scrollY: number) => void;
+  readingStats: Record<string, { minutes: number; words: number }>;
+  dailyCountedChapters: Record<string, string[]>;
+  addReadingTime: (dateKey: string, minutes: number) => void;
+  addReadingWords: (dateKey: string, chapterUrl: string, words: number) => void;
+  activeSourceId: string;
+  customSources: SourceConfig[];
+  setActiveSource: (id: string) => void;
+  addCustomSource: (source: SourceConfig) => void;
+  removeCustomSource: (id: string) => void;
+  updateCustomSource: (id: string, source: Partial<SourceConfig>) => void;
 }
 
 const DEFAULT_SETTINGS: ReaderSettings = {
@@ -71,6 +95,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 18,
   fontFamily: 'serif',
   lineHeight: 1.8,
+  blockRules: [],
 };
 
 const DEFAULT_GROUPS = ['默认'];
@@ -101,6 +126,87 @@ export const useAppStore = create<AppState>()(
       shelfGroups: DEFAULT_GROUPS,
       searchHistory: [],
       lastActiveTab: 'search',
+      readingPositions: {},
+      readingStats: {},
+      dailyCountedChapters: {},
+      activeSourceId: BUILTIN_SOURCES[0].id,
+      customSources: [],
+
+      setReadingPosition: (chapterUrl, scrollY) =>
+        set((state) => {
+          const positions = { ...state.readingPositions, [chapterUrl]: scrollY };
+          const keys = Object.keys(positions);
+          if (keys.length > 200) {
+            const toDelete = keys.slice(0, keys.length - 200);
+            for (const k of toDelete) delete positions[k];
+          }
+          return { readingPositions: positions };
+        }),
+      addReadingTime: (dateKey, minutes) =>
+        set((state) => {
+          const prev = state.readingStats[dateKey] || { minutes: 0, words: 0 };
+          const nextStats = {
+            ...state.readingStats,
+            [dateKey]: { ...prev, minutes: prev.minutes + minutes },
+          };
+          const keys = Object.keys(nextStats);
+          if (keys.length > 365) {
+            keys.sort();
+            const toDelete = keys.slice(0, keys.length - 365);
+            for (const k of toDelete) delete nextStats[k];
+          }
+          return { readingStats: nextStats };
+        }),
+      addReadingWords: (dateKey, chapterUrl, words) =>
+        set((state) => {
+          const counted = state.dailyCountedChapters[dateKey] || [];
+          if (counted.includes(chapterUrl)) return state;
+
+          const prev = state.readingStats[dateKey] || { minutes: 0, words: 0 };
+          const nextStats = {
+            ...state.readingStats,
+            [dateKey]: { ...prev, words: prev.words + words },
+          };
+
+          const nextCounted = {
+            ...state.dailyCountedChapters,
+            [dateKey]: [...counted, chapterUrl],
+          };
+
+          // Keep only last 30 days of counted chapters to prevent unbounded growth
+          const countedKeys = Object.keys(nextCounted);
+          if (countedKeys.length > 30) {
+            countedKeys.sort();
+            const toDelete = countedKeys.slice(0, countedKeys.length - 30);
+            for (const k of toDelete) delete nextCounted[k];
+          }
+
+          // Also limit readingStats to last 365 days
+          const statsKeys = Object.keys(nextStats);
+          if (statsKeys.length > 365) {
+            statsKeys.sort();
+            const toDelete = statsKeys.slice(0, statsKeys.length - 365);
+            for (const k of toDelete) delete nextStats[k];
+          }
+
+          return { readingStats: nextStats, dailyCountedChapters: nextCounted };
+        }),
+      setActiveSource: (id) => set({ activeSourceId: id }),
+      addCustomSource: (source) =>
+        set((state) => {
+          if (state.customSources.some((s) => s.id === source.id)) return state;
+          return { customSources: [...state.customSources, source] };
+        }),
+      removeCustomSource: (id) =>
+        set((state) => ({
+          customSources: state.customSources.filter((s) => s.id !== id),
+        })),
+      updateCustomSource: (id, patch) =>
+        set((state) => ({
+          customSources: state.customSources.map((s) =>
+            s.id === id ? { ...s, ...patch } : s
+          ),
+        })),
 
       setTheme: (theme) =>
         set((state) => ({
@@ -118,11 +224,34 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           settings: { ...state.settings, lineHeight },
         })),
+      addBlockRule: (rule) =>
+        set((state) => {
+          const trimmed = rule.text.trim();
+          if (!trimmed || state.settings.blockRules.some((r) => r.text === trimmed)) return state;
+          return {
+            settings: {
+              ...state.settings,
+              blockRules: [...state.settings.blockRules, { ...rule, text: trimmed }],
+            },
+          };
+        }),
+      removeBlockRule: (text) =>
+        set((state) => ({
+          settings: {
+            ...state.settings,
+            blockRules: state.settings.blockRules.filter((r) => r.text !== text),
+          },
+        })),
+      setBlockRules: (blockRules) =>
+        set((state) => ({
+          settings: { ...state.settings, blockRules },
+        })),
 
       addToHistory: (item) =>
         set((state) => {
           const filtered = state.history.filter((h) => h.bookUrl !== item.bookUrl);
-          return { history: [item, ...filtered].slice(0, 50) };
+          const enriched = { ...item, sourceId: item.sourceId || state.activeSourceId };
+          return { history: [enriched, ...filtered].slice(0, 50) };
         }),
       removeFromHistory: (bookUrl) =>
         set((state) => ({
@@ -148,7 +277,7 @@ export const useAppStore = create<AppState>()(
           if (state.shelf.some((s) => s.bookUrl === item.bookUrl)) return state;
           return {
             shelf: [
-              { ...item, group: '默认', addedAt: Date.now() },
+              { ...item, group: '默认', addedAt: Date.now(), sourceId: item.sourceId || state.activeSourceId },
               ...state.shelf,
             ].slice(0, 200),
           };
@@ -212,18 +341,64 @@ export const useAppStore = create<AppState>()(
         shelfGroups: state.shelfGroups,
         searchHistory: state.searchHistory,
         lastActiveTab: state.lastActiveTab,
+        readingPositions: state.readingPositions,
+        readingStats: state.readingStats,
+        dailyCountedChapters: state.dailyCountedChapters,
+        activeSourceId: state.activeSourceId,
+        customSources: state.customSources,
       }),
-      version: 2,
+      version: 8,
       migrate: (persistedState: unknown, version: number) => {
         const state = persistedState as Record<string, unknown>;
-        if (version < 2) {
-          // Force reset groups to clean up old default groups
-          return {
-            ...state,
-            shelfGroups: DEFAULT_GROUPS,
-          };
+        const merged: Record<string, unknown> = { ...state };
+        const persistedSettings = (state.settings ?? {}) as Record<string, unknown>;
+
+        if (version < 4) {
+          const oldWords = (persistedSettings.blockedWords ?? []) as string[];
+          if (oldWords.length > 0 || 'blockedWords' in persistedSettings) {
+            merged.settings = {
+              ...DEFAULT_SETTINGS,
+              ...persistedSettings,
+              blockRules: oldWords.map((w: string) => ({ text: w, mode: 'keyword' as const })),
+            };
+            delete (merged.settings as Record<string, unknown>).blockedWords;
+          } else {
+            merged.settings = { ...DEFAULT_SETTINGS, ...persistedSettings };
+          }
+        } else {
+          merged.settings = { ...DEFAULT_SETTINGS, ...persistedSettings };
         }
-        return state;
+
+        if (version < 2) {
+          merged.shelfGroups = DEFAULT_GROUPS;
+        }
+
+        if (!merged.readingPositions) merged.readingPositions = {};
+        if (!merged.readingStats) merged.readingStats = {};
+
+        // v6: source management
+        if (!merged.activeSourceId) merged.activeSourceId = BUILTIN_SOURCES[0].id;
+        if (!merged.customSources) merged.customSources = [];
+
+        // v7: daily counted chapters for deduplication
+        if (!merged.dailyCountedChapters) merged.dailyCountedChapters = {};
+
+        // v8: bind sourceId to shelf/history for multi-source support
+        const defaultSourceId = BUILTIN_SOURCES[0].id;
+        if (Array.isArray(merged.shelf)) {
+          merged.shelf = (merged.shelf as ShelfItem[]).map((s) => ({
+            ...s,
+            sourceId: s.sourceId || defaultSourceId,
+          }));
+        }
+        if (Array.isArray(merged.history)) {
+          merged.history = (merged.history as ReadingHistoryItem[]).map((h) => ({
+            ...h,
+            sourceId: h.sourceId || defaultSourceId,
+          }));
+        }
+
+        return merged;
       },
     }
   )

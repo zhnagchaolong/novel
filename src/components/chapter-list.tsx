@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { ChevronDown, ChevronUp, List } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -10,6 +10,7 @@ interface ChapterListProps {
   chapters: ChapterItem[];
   currentChapterUrl?: string;
   onChapterClick?: (chapter: ChapterItem) => void;
+  cachedChapterUrls?: string[];
 }
 
 const PAGE_SIZE = 100;
@@ -18,9 +19,14 @@ export function ChapterList({
   chapters,
   currentChapterUrl,
   onChapterClick,
+  cachedChapterUrls = [],
 }: ChapterListProps) {
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
+
+  useEffect(() => {
+    setPage(0);
+  }, [chapters]);
 
   const totalPages = Math.ceil(chapters.length / PAGE_SIZE);
 
@@ -83,18 +89,26 @@ export function ChapterList({
             <div className="p-2 space-y-0.5">
               {currentPageChapters.map((chapter) => {
                 const isActive = chapter.url === currentChapterUrl;
+                const isCached = cachedChapterUrls.includes(chapter.url);
                 return (
                   <button
                     key={chapter.id}
                     onClick={() => onChapterClick?.(chapter)}
                     className={cn(
-                      'w-full text-left px-3 py-2 rounded-md text-sm transition-colors',
+                      'w-full text-left px-3 py-2 rounded-md text-sm transition-colors flex items-center gap-2',
                       isActive
                         ? 'bg-primary/10 text-primary font-medium'
-                        : 'text-foreground/80 hover:bg-accent hover:text-foreground'
+                        : isCached
+                          ? 'text-foreground hover:bg-accent hover:text-foreground'
+                          : 'text-foreground/50 hover:bg-accent hover:text-foreground'
                     )}
                   >
-                    {chapter.title}
+                    {isCached && !isActive && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+                    )}
+                    <span className={cn(isCached && !isActive && 'font-medium')}>
+                      {chapter.title}
+                    </span>
                   </button>
                 );
               })}

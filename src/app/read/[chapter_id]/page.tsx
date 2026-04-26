@@ -1,29 +1,46 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  ArrowLeft,
-  Home,
-  ChevronLeft,
-  ChevronRight,
-  List,
-  Type,
-  Sun,
-  Moon,
-  Coffee,
-  Minus,
-  Plus,
-  X,
-  Loader2,
-} from 'lucide-react';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { encodeBase64Url, decodeBase64Url } from '@/lib/codec';
-import { useAppStore } from '@/lib/store';
+import { getCachedChapter, setCachedChapter } from '@/lib/chapter-cache';
+import { addCachedChapterToMeta } from '@/lib/book-cache';
+import { isPhraseBlocked, removeBlockedKeywords, getActualWordCount } from '@/lib/reader-utils';
+import { getBookCacheMeta } from '@/lib/book-cache';
+import { api } from '@/lib/api-client';
+import { useAppStore, type FontFamily } from '@/lib/store';
+import { ReaderHeader } from './components/reader-header';
+import { ReaderContent } from './components/reader-content';
+import { ReaderControls } from './components/reader-controls';
+import { TocDrawer } from './components/toc-drawer';
 import type { ChapterData, ChapterItem } from '@/types';
 
-// L1 runtime chapter cache — destroyed on page reload, 0ms hit for pre-fetched chapters
-const l1ChapterCache = new Map<string, ChapterData>();
+// L1 runtime chapter cache — LRU with max 50 entries to prevent unbounded memory growth
+class LRUCache<K, V> {
+  private cache = new Map<K, V>();
+  constructor(private maxSize: number) {}
+  get(key: K): V | undefined {
+    const value = this.cache.get(key);
+    if (value !== undefined) {
+      this.cache.delete(key);
+      this.cache.set(key, value);
+    }
+    return value;
+  }
+  set(key: K, value: V): void {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    } else if (this.cache.size >= this.maxSize) {
+      const firstKey = this.cache.keys().next().value;
+      if (firstKey !== undefined) this.cache.delete(firstKey);
+    }
+    this.cache.set(key, value);
+  }
+  has(key: K): boolean {
+    return this.cache.has(key);
+  }
+}
+const l1ChapterCache = new LRUCache<string, ChapterData>(50);
 
 interface ReadPageProps {
   params: Promise<{ chapter_id: string }>;
@@ -39,18 +56,109 @@ export default function ReadPage({ params }: ReadPageProps) {
   const [showToc, setShowToc] = useState(false);
   const [tocChapters, setTocChapters] = useState<ChapterItem[]>([]);
   const [tocLoading, setTocLoading] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [downloadingCount, setDownloadingCount] = useState(0);
+  const [cachedUrls, setCachedUrls] = useState<Set<string>>(new Set());
+  const [autoReading, setAutoReading] = useState(false);
+  const [autoReadingSpeed, setAutoReadingSpeed] = useState(1.0);
+  const autoReadingRef = useRef<NodeJS.Timeout | null>(null);
 
-  const settings = useAppStore((state) => state.settings);
-  const setTheme = useAppStore((state) => state.setTheme);
-  const setFontSize = useAppStore((state) => state.setFontSize);
-  const setFontFamily = useAppStore((state) => state.setFontFamily);
-  const setLineHeight = useAppStore((state) => state.setLineHeight);
-  const addToHistory = useAppStore((state) => state.addToHistory);
-  const updateHistoryAuthor = useAppStore((state) => state.updateHistoryAuthor);
+  const fontSize = useAppStore((state) => state.settings.fontSize);
+  const fontFamily = useAppStore((state) => state.settings.fontFamily);
+  const lineHeight = useAppStore((state) => state.settings.lineHeight);
+  const activeSourceId = useAppStore((state) => state.activeSourceId);
+  const readingPositions = useAppStore((state) => state.readingPositions);
+  const setReadingPosition = useAppStore((state) => state.setReadingPosition);
+  const addReadingTime = useAppStore((state) => state.addReadingTime);
+  const addReadingWords = useAppStore((state) => state.addReadingWords);
   const shelf = useAppStore((state) => state.shelf);
-  const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
-
+  const history = useAppStore((state) => state.history);
   const mainRef = useRef<HTMLElement>(null);
+  const readStartRef = useRef<number>(0);
+  const countedChapterRef = useRef<Set<string>>(new Set());
+  const hasRestoredRef = useRef<string>('');
+  const activeChapterUrlRef = useRef<string>('');
+  const isFetchingTocRef = useRef(false);
+  const hasScannedRef = useRef<string>('');
+
+  const sourceId = useMemo(() => {
+    const historyItem = history.find((h) => h.chapterUrl === chapterUrl);
+    if (historyItem?.sourceId) return historyItem.sourceId;
+    const shelfItem = shelf.find((s) => s.currentChapterUrl === chapterUrl);
+    if (shelfItem?.sourceId) return shelfItem.sourceId;
+    return activeSourceId;
+  }, [history, shelf, chapterUrl, activeSourceId]);
+
+  // Check if current chapter is available offline
+  useEffect(() => {
+    if (!chapterUrl) return;
+    async function checkOffline() {
+      const cached = await getCachedChapter(chapterUrl);
+      setIsOffline(!!cached);
+    }
+    checkOffline();
+  }, [chapterUrl, addReadingWords]);
+
+  // Load cached chapter urls for this book
+  useEffect(() => {
+    if (!chapter?.tocUrl) return;
+    const tocUrl = chapter.tocUrl;
+    async function loadCached() {
+      const meta = await getBookCacheMeta(tocUrl);
+      if (meta) {
+        setCachedUrls((prev) => {
+          const next = new Set(prev);
+          for (const url of meta.cachedChapterUrls) {
+            next.add(url);
+          }
+          return next;
+        });
+      }
+    }
+    loadCached();
+  }, [chapter?.tocUrl]);
+
+  // Scan TOC chapters to verify cache state and recover missing BookCacheMeta entries
+  useEffect(() => {
+    if (!chapter?.tocUrl || tocChapters.length === 0) return;
+    const tocUrl = chapter.tocUrl;
+    const bookTitle = chapter.bookTitle;
+    async function scanTocCache() {
+      const urlsToCheck = tocChapters
+        .filter((c) => !cachedUrls.has(c.url))
+        .map((c) => c.url);
+      if (urlsToCheck.length === 0) return;
+
+      const found: string[] = [];
+      const batchSize = 20;
+      for (let i = 0; i < urlsToCheck.length; i += batchSize) {
+        const batch = urlsToCheck.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (url) => {
+            const data = await getCachedChapter(url);
+            if (data) found.push(url);
+          })
+        );
+      }
+
+      if (found.length > 0) {
+        setCachedUrls((prev) => {
+          const next = new Set(prev);
+          for (const url of found) next.add(url);
+          return next;
+        });
+        for (const url of found) {
+          addCachedChapterToMeta(tocUrl, url, {
+            bookTitle,
+            totalChapters: tocChapters.length,
+          }).catch(() => {});
+        }
+      }
+    }
+    scanTocCache();
+  }, [chapter?.tocUrl, tocChapters, chapter?.bookTitle, cachedUrls]);
+
+
 
   // Decode chapter URL from params
   useEffect(() => {
@@ -68,42 +176,69 @@ export default function ReadPage({ params }: ReadPageProps) {
   // Fetch chapter data
   useEffect(() => {
     if (!chapterUrl) return;
+    activeChapterUrlRef.current = chapterUrl;
 
     async function fetchChapter(targetUrl: string) {
       // 1. L1 cache hit — instant render
       if (l1ChapterCache.has(targetUrl)) {
         const cached = l1ChapterCache.get(targetUrl)!;
+        if (activeChapterUrlRef.current !== targetUrl) return null;
         setChapter(cached);
         setLoading(false);
         return cached;
       }
 
+      // 2. L2 IndexedDB cache hit
+      const l2Cached = await getCachedChapter(targetUrl);
+      if (activeChapterUrlRef.current !== targetUrl) return null;
+      if (l2Cached) {
+        l1ChapterCache.set(targetUrl, l2Cached);
+        setChapter(l2Cached);
+        setLoading(false);
+        setCachedUrls((prev) => { const next = new Set(prev); next.add(targetUrl); return next; });
+        if (l2Cached.tocUrl) {
+          addCachedChapterToMeta(l2Cached.tocUrl, targetUrl, { bookTitle: l2Cached.bookTitle }).catch(() => {});
+        }
+        return l2Cached;
+      }
+
+      if (activeChapterUrlRef.current !== targetUrl) return null;
       setLoading(true);
       setError(null);
 
       try {
-        const res = await fetch(`/api/chapter?url=${encodeURIComponent(targetUrl)}`);
-        const data = await res.json();
-
-        if (!res.ok) {
-          setError(data.error || '获取章节失败');
-          return null;
-        }
-
+        const data = await api.chapter(targetUrl, sourceId);
+        if (activeChapterUrlRef.current !== targetUrl) return null;
         setChapter(data);
+        l1ChapterCache.set(targetUrl, data);
+        setCachedChapter(targetUrl, data);
+        setCachedUrls((prev) => { const next = new Set(prev); next.add(targetUrl); return next; });
+        if (data.tocUrl) {
+          addCachedChapterToMeta(data.tocUrl, targetUrl, { bookTitle: data.bookTitle }).catch(() => {});
+        }
         return data;
-      } catch {
-        setError('网络异常，请重试');
+      } catch (err) {
+        if (activeChapterUrlRef.current !== targetUrl) return null;
+        setError(err instanceof Error ? err.message : '网络异常，请重试');
         return null;
       } finally {
-        setLoading(false);
+        if (activeChapterUrlRef.current === targetUrl) {
+          setLoading(false);
+        }
       }
     }
 
-    let isSubscribed = true;
-
     fetchChapter(chapterUrl).then((data) => {
-      if (!isSubscribed || !data) return;
+      if (!data || activeChapterUrlRef.current !== chapterUrl) return;
+
+      // Record reading words once per chapter per session (after block rules applied)
+      if (!countedChapterRef.current.has(data.url)) {
+        countedChapterRef.current.add(data.url);
+        const dateKey = new Date().toISOString().slice(0, 10);
+        const blockRules = useAppStore.getState().settings.blockRules;
+        const wordCount = getActualWordCount(data.content, blockRules);
+        addReadingWords(dateKey, data.url, wordCount);
+      }
 
       // Persist reading progress via store snapshot (isolates from React deps)
       if (data.bookTitle && data.title) {
@@ -121,22 +256,20 @@ export default function ReadPage({ params }: ReadPageProps) {
         });
 
         if (tocUrl) {
-          fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`)
-            .then((res) => res.json())
+          api.book(tocUrl, sourceId)
             .then((bookData) => {
-              const author = bookData.bookData?.author || '';
+              if (activeChapterUrlRef.current !== chapterUrl) return;
+              const author = bookData.bookData.author || '';
               if (author) store.updateHistoryAuthor(tocUrl, author);
-              if (bookData.chapters) {
-                const idx = bookData.chapters.findIndex(
-                  (c: ChapterItem) => c.url === data.url
-                );
-                store.updateShelfProgress(tocUrl, {
-                  totalChapters: bookData.chapters.length,
-                  currentChapterUrl: data.url,
-                  currentChapterTitle: data.title,
-                  currentChapterIndex: idx >= 0 ? idx : undefined,
-                });
-              }
+              const idx = bookData.chapters.findIndex(
+                (c: ChapterItem) => c.url === data.url
+              );
+              store.updateShelfProgress(tocUrl, {
+                totalChapters: bookData.chapters.length,
+                currentChapterUrl: data.url,
+                currentChapterTitle: data.title,
+                currentChapterIndex: idx >= 0 ? idx : undefined,
+              });
               if (author && shelfItem && !shelfItem.author) {
                 store.updateShelfProgress(tocUrl, { author });
               }
@@ -151,16 +284,28 @@ export default function ReadPage({ params }: ReadPageProps) {
       if (data.nextUrl) {
         const doPrefetch = () => {
           if (l1ChapterCache.has(data.nextUrl!)) return;
-          fetch(`/api/chapter?url=${encodeURIComponent(data.nextUrl!)}`)
-            .then((r) => r.json())
-            .then((prefetchData) => {
-              if (prefetchData && !prefetchData.error) {
-                l1ChapterCache.set(data.nextUrl!, prefetchData);
+          getCachedChapter(data.nextUrl!).then((cached) => {
+            if (cached) {
+              l1ChapterCache.set(data.nextUrl!, cached);
+              setCachedUrls((prev) => { const next = new Set(prev); next.add(data.nextUrl!); return next; });
+              if (cached.tocUrl) {
+                addCachedChapterToMeta(cached.tocUrl, data.nextUrl!, { bookTitle: cached.bookTitle }).catch(() => {});
               }
-            })
-            .catch(() => {
-              // Silently fail
-            });
+              return;
+            }
+            api.chapter(data.nextUrl!, sourceId)
+              .then((prefetchData) => {
+                l1ChapterCache.set(data.nextUrl!, prefetchData);
+                setCachedChapter(data.nextUrl!, prefetchData);
+                setCachedUrls((prev) => { const next = new Set(prev); next.add(data.nextUrl!); return next; });
+                if (prefetchData.tocUrl) {
+                  addCachedChapterToMeta(prefetchData.tocUrl, data.nextUrl!, { bookTitle: prefetchData.bookTitle }).catch(() => {});
+                }
+              })
+              .catch(() => {
+                // Silently fail
+              });
+          });
         };
 
         if ('requestIdleCallback' in window) {
@@ -171,37 +316,56 @@ export default function ReadPage({ params }: ReadPageProps) {
       }
     });
 
-    window.scrollTo(0, 0);
-
     return () => {
-      isSubscribed = false;
+      activeChapterUrlRef.current = '';
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterUrl]);
+  }, [chapterUrl, sourceId]);
 
-  // Fetch TOC when drawer opens
+  // Auto-fetch TOC when chapter loads (for progress bar accuracy)
   useEffect(() => {
-    if (!showToc || !chapter?.tocUrl || tocChapters.length > 0) return;
+    if (!chapter?.tocUrl || tocChapters.length > 0 || isFetchingTocRef.current) return;
 
     const tocUrl = chapter.tocUrl;
 
     async function fetchToc() {
+      isFetchingTocRef.current = true;
       setTocLoading(true);
       try {
-        const res = await fetch(`/api/book?url=${encodeURIComponent(tocUrl)}`);
-        const data = await res.json();
-        if (res.ok && data.chapters) {
-          setTocChapters(data.chapters);
-        }
+        const data = await api.book(tocUrl, sourceId);
+        setTocChapters(data.chapters);
       } catch {
         // Silently fail for TOC
       } finally {
         setTocLoading(false);
+        isFetchingTocRef.current = false;
       }
     }
 
     fetchToc();
-  }, [showToc, chapter?.tocUrl, tocChapters.length]);
+  }, [chapter?.tocUrl, tocChapters.length, sourceId]);
+
+  // Fetch TOC when drawer opens (if not already loaded)
+  useEffect(() => {
+    if (!showToc || !chapter?.tocUrl || tocChapters.length > 0 || isFetchingTocRef.current) return;
+
+    const tocUrl = chapter.tocUrl;
+
+    async function fetchToc() {
+      isFetchingTocRef.current = true;
+      setTocLoading(true);
+      try {
+        const data = await api.book(tocUrl, sourceId);
+        setTocChapters(data.chapters);
+      } catch {
+        // Silently fail for TOC
+      } finally {
+        setTocLoading(false);
+        isFetchingTocRef.current = false;
+      }
+    }
+
+    fetchToc();
+  }, [showToc, chapter?.tocUrl, tocChapters.length, sourceId]);
 
   const handleTap = useCallback(
     (e: React.MouseEvent) => {
@@ -228,11 +392,16 @@ export default function ReadPage({ params }: ReadPageProps) {
   const navigateToChapter = useCallback(
     (url: string | null) => {
       if (!url) return;
+      // Flush latest scroll position before navigating away so the debounce
+      // timeout doesn't get cleared by the unmount and lose the position.
+      if (chapterUrl && window.scrollY > 0) {
+        setReadingPosition(chapterUrl, window.scrollY);
+      }
       setShowControls(false);
       const id = encodeBase64Url(url);
       router.push(`/read/${id}`);
     },
-    [router]
+    [router, chapterUrl, setReadingPosition]
   );
 
   const handleTocChapterClick = useCallback(
@@ -244,17 +413,321 @@ export default function ReadPage({ params }: ReadPageProps) {
     [navigateToChapter]
   );
 
+  const downloadChapterUrls = useCallback(async (
+    urls: string[],
+    bookUrl?: string,
+    partialMeta?: { bookTitle?: string; totalChapters?: number }
+  ) => {
+    if (urls.length === 0) return;
+    setDownloadingCount(urls.length);
+    const batchSize = 3;
+    let done = 0;
+
+    for (let i = 0; i < urls.length; i += batchSize) {
+      const batch = urls.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (url) => {
+          try {
+            // Skip if already cached
+            const existing = await getCachedChapter(url);
+            if (existing) {
+              setCachedUrls((prev) => {
+                const next = new Set(prev);
+                next.add(url);
+                return next;
+              });
+              if (bookUrl) {
+                addCachedChapterToMeta(bookUrl, url, partialMeta).catch(() => {});
+              }
+              if (url === chapterUrl) setIsOffline(true);
+              done++;
+              return;
+            }
+
+            const data = await api.chapter(url, sourceId);
+            await setCachedChapter(url, data);
+            setCachedUrls((prev) => {
+              const next = new Set(prev);
+              next.add(url);
+              return next;
+            });
+            if (bookUrl) {
+              addCachedChapterToMeta(bookUrl, url, partialMeta).catch(() => {});
+            }
+            if (url === chapterUrl) setIsOffline(true);
+          } catch {
+            // ignore
+          }
+          done++;
+        })
+      );
+      setDownloadingCount(Math.max(0, urls.length - done));
+    }
+
+    setDownloadingCount(0);
+  }, [chapterUrl, sourceId]);
+
+  const handleCacheCurrent = useCallback(() => {
+    if (!chapterUrl) return;
+    downloadChapterUrls([chapterUrl], chapter?.tocUrl ?? undefined, {
+      bookTitle: chapter?.bookTitle,
+      totalChapters: tocChapters.length || undefined,
+    });
+  }, [chapterUrl, chapter, tocChapters.length, downloadChapterUrls]);
+
+  const handleCacheNext = useCallback((count: number) => {
+    if (!chapterUrl || !tocChapters.length) return;
+    const idx = tocChapters.findIndex((c) => c.url === chapterUrl);
+    if (idx < 0) return;
+    const toCache = tocChapters
+      .slice(idx + 1, idx + 1 + count)
+      .map((c) => c.url)
+      .filter((url) => !cachedUrls.has(url));
+    downloadChapterUrls(toCache, chapter?.tocUrl ?? undefined, {
+      bookTitle: chapter?.bookTitle,
+      totalChapters: tocChapters.length,
+    });
+  }, [chapterUrl, tocChapters, cachedUrls, downloadChapterUrls, chapter]);
+
+  const handleCacheAll = useCallback(() => {
+    if (!tocChapters.length) return;
+    const toCache = tocChapters
+      .map((c) => c.url)
+      .filter((url) => !cachedUrls.has(url));
+    downloadChapterUrls(toCache, chapter?.tocUrl ?? undefined, {
+      bookTitle: chapter?.bookTitle,
+      totalChapters: tocChapters.length,
+    });
+  }, [tocChapters, cachedUrls, downloadChapterUrls, chapter]);
+
+  const handleExportTxt = useCallback(async (range: 'all' | number = 'all') => {
+    if (!chapter?.bookTitle || cachedUrls.size === 0) return;
+
+    let urlsToExport: string[];
+    if (range === 'all') {
+      urlsToExport = tocChapters.map((c) => c.url).filter((url) => cachedUrls.has(url));
+    } else {
+      const idx = tocChapters.findIndex((c) => c.url === chapterUrl);
+      if (idx < 0) return;
+      urlsToExport = tocChapters
+        .slice(idx, idx + range)
+        .map((c) => c.url)
+        .filter((url) => cachedUrls.has(url));
+    }
+
+    const parts: BlobPart[] = [`《${chapter.bookTitle}》\n\n`];
+    for (const url of urlsToExport) {
+      const data = await getCachedChapter(url);
+      if (!data) continue;
+      const blockRules = useAppStore.getState().settings.blockRules;
+      const processedContent = data.content
+        .filter((p) => !isPhraseBlocked(p, blockRules))
+        .map((p) => removeBlockedKeywords(p, blockRules));
+      parts.push(`${data.title}\n\n${processedContent.join('\n')}\n\n\n`);
+    }
+    const blob = new Blob(parts, { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${chapter.bookTitle}${range === 'all' ? '' : `_${range}章`}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }, [chapter, cachedUrls, tocChapters, chapterUrl]);
+
+  // Auto reading logic
+  const handleAutoReading = useCallback(() => {
+    if (!autoReading) return;
+
+    // Use requestAnimationFrame for smoother scrolling
+    const baseSpeed = 50; // pixels per second
+    const scrollSpeed = baseSpeed * autoReadingSpeed;
+    const frameDuration = 1000 / 60; // ~16.67ms per frame
+    const scrollAmountPerFrame = (scrollSpeed * frameDuration) / 1000;
+
+    let lastTime = performance.now();
+
+    const scroll = () => {
+      if (!autoReading) return;
+
+      const currentTime = performance.now();
+      const elapsed = currentTime - lastTime;
+
+      // Only scroll if enough time has passed
+      if (elapsed >= frameDuration) {
+        window.scrollBy(0, scrollAmountPerFrame);
+        lastTime = currentTime;
+
+        // Check if we've reached the end of the chapter
+        const scrollHeight = document.documentElement.scrollHeight;
+        const scrollTop = document.documentElement.scrollTop || document.body.scrollTop;
+        const clientHeight = document.documentElement.clientHeight;
+
+        if (scrollTop + clientHeight >= scrollHeight - 100) {
+          // Reached near the end, navigate to next chapter if available
+          if (chapter?.nextUrl) {
+            navigateToChapter(chapter.nextUrl);
+          } else {
+            // No next chapter, stop auto reading
+            setAutoReading(false);
+          }
+          return;
+        }
+      }
+
+      // Continue scrolling
+      autoReadingRef.current = requestAnimationFrame(scroll) as unknown as NodeJS.Timeout;
+    };
+
+    // Start scrolling
+    autoReadingRef.current = requestAnimationFrame(scroll) as unknown as NodeJS.Timeout;
+  }, [autoReading, autoReadingSpeed, chapter?.nextUrl, navigateToChapter]);
+
+  const handleToggleAutoReading = useCallback(() => {
+    setAutoReading((prev) => !prev);
+  }, []);
+
+  const handleAdjustAutoReadingSpeed = useCallback((speed: number) => {
+    setAutoReadingSpeed(speed);
+  }, []);
+
+  // Restore scroll position once when chapter finishes loading.
+  // Temporarily disables content-visibility so paragraphs have real height.
+  // Also hides the page briefly to prevent a flash of the top content before
+  // scroll restoration kicks in.
+  useEffect(() => {
+    if (!loading && chapterUrl && hasRestoredRef.current !== chapterUrl) {
+      hasRestoredRef.current = chapterUrl;
+      const saved = readingPositions[chapterUrl];
+      if (saved && saved > 0) {
+        const mainEl = mainRef.current;
+        if (mainEl) {
+          mainEl.classList.add('restoring-scroll');
+          // Hide the page so the user doesn't see the top-of-page flash.
+          mainEl.style.opacity = '0';
+        }
+        const timer = setTimeout(() => {
+          window.scrollTo(0, saved);
+          if (mainEl) {
+            // Fade content back in after scroll is set.
+            mainEl.style.transition = 'opacity 80ms ease-out';
+            mainEl.style.opacity = '1';
+            setTimeout(() => {
+              mainEl.classList.remove('restoring-scroll');
+              mainEl.style.transition = '';
+              mainEl.style.opacity = '';
+            }, 100);
+          }
+        }, 80);
+        return () => {
+          clearTimeout(timer);
+          if (mainEl) {
+            mainEl.classList.remove('restoring-scroll');
+            mainEl.style.transition = '';
+            mainEl.style.opacity = '';
+          }
+        };
+      } else {
+        window.scrollTo(0, 0);
+      }
+    }
+  }, [loading, chapterUrl, readingPositions]);
+
+  // Save scroll position on scroll (debounced, not throttled with RAF)
+  useEffect(() => {
+    let timeout: ReturnType<typeof setTimeout>;
+    const handleScroll = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        if (chapterUrl && window.scrollY > 0) {
+          setReadingPosition(chapterUrl, window.scrollY);
+        }
+      }, 1000);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      clearTimeout(timeout);
+    };
+  }, [chapterUrl, setReadingPosition]);
+
+  // Record reading time with setInterval (adds 1 min every minute)
+  // On cleanup, flush any remaining elapsed minutes so short reads aren't lost.
+  useEffect(() => {
+    if (!chapterUrl || loading) return;
+    readStartRef.current = Date.now();
+    const interval = setInterval(() => {
+      const dateKey = new Date().toISOString().slice(0, 10);
+      addReadingTime(dateKey, 1);
+      readStartRef.current = Date.now();
+    }, 60000);
+    return () => {
+      clearInterval(interval);
+      const elapsed = Date.now() - readStartRef.current;
+      const minutes = Math.floor(elapsed / 60000);
+      if (minutes > 0) {
+        const dateKey = new Date().toISOString().slice(0, 10);
+        addReadingTime(dateKey, minutes);
+      }
+    };
+  }, [chapterUrl, loading, addReadingTime]);
+
+  // Auto reading effect
+  useEffect(() => {
+    if (autoReading) {
+      handleAutoReading();
+    } else {
+      if (autoReadingRef.current) {
+        cancelAnimationFrame(autoReadingRef.current as unknown as number);
+        autoReadingRef.current = null;
+      }
+    }
+    return () => {
+      if (autoReadingRef.current) {
+        cancelAnimationFrame(autoReadingRef.current as unknown as number);
+        autoReadingRef.current = null;
+      }
+    };
+  }, [autoReading, autoReadingSpeed, chapter?.nextUrl, handleAutoReading]);
+
   // Apply reader CSS variables via ref to avoid inline styles
   useEffect(() => {
     const el = mainRef.current;
     if (!el) return;
-    el.style.setProperty('--reader-font-size', `${settings.fontSize}px`);
-    el.style.setProperty('--reader-line-height', String(settings.lineHeight));
-    el.style.setProperty(
-      '--reader-font-family',
-      settings.fontFamily === 'serif' ? 'var(--font-serif)' : 'var(--font-sans)'
-    );
-  }, [settings]);
+    el.style.setProperty('--reader-font-size', `${fontSize}px`);
+    el.style.setProperty('--reader-line-height', String(lineHeight));
+    const fontMap: Record<FontFamily, string> = {
+      sans: 'var(--font-sans)',
+      serif: 'var(--font-serif)',
+      kai: 'var(--font-kai)',
+      fang: 'var(--font-fang)',
+    };
+    el.style.setProperty('--reader-font-family', fontMap[fontFamily]);
+  }, [fontSize, fontFamily, lineHeight]);
+  
+  // Memoize book progress to avoid re-calculating on every render
+  const bookProgress = useMemo(() => {
+    if (tocChapters.length > 0 && chapterUrl) {
+      const idx = tocChapters.findIndex((c) => c.url === chapterUrl);
+      if (idx >= 0) {
+        return {
+          current: idx + 1,
+          total: tocChapters.length,
+          percent: (idx + 1) / tocChapters.length,
+        };
+      }
+    }
+    if (chapter?.tocUrl) {
+      const item = shelf.find((s) => s.bookUrl === chapter.tocUrl);
+      if (item?.totalChapters && (item.currentChapterIndex ?? -1) >= 0) {
+        const idx = item.currentChapterIndex!;
+        return {
+          current: idx + 1,
+          total: item.totalChapters,
+          percent: (idx + 1) / item.totalChapters,
+        };
+      }
+    }
+    return null;
+  }, [tocChapters, chapterUrl, chapter, shelf]);
 
   if (error && !chapter) {
     return (
@@ -275,332 +748,38 @@ export default function ReadPage({ params }: ReadPageProps) {
   return (
     <main
       ref={mainRef}
-      className="min-h-screen relative bg-background transition-colors duration-300"
+      className="min-h-screen relative bg-background"
       onClick={handleTap}
     >
-      {/* === Header === */}
-      <header
-        className={`fixed top-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 transition-transform duration-300 ease-out safe-area-top ${
-          showControls ? 'translate-y-0' : '-translate-y-full'
-        }`}
-      >
-        <div className="max-w-[800px] mx-auto px-4 h-12 flex items-center justify-between gap-3">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              router.back();
-            }}
-            className="p-2 -ml-2 rounded-md hover:bg-accent transition-colors"
-            aria-label="返回"
-          >
-            <ArrowLeft className="w-4 h-4 text-muted-foreground" />
-          </button>
-          <div className="flex-1 min-w-0 text-center">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (chapter?.tocUrl) {
-                  router.push(`/book/${encodeBase64Url(chapter.tocUrl)}`);
-                }
-              }}
-              className="text-xs text-muted-foreground truncate hover:text-primary transition-colors block w-full"
-              aria-label="进入书籍详情"
-              title="进入书籍详情"
-            >
-              {chapter?.bookTitle}
-            </button>
-            <p className="text-sm font-medium text-foreground truncate">
-              {loading ? '加载中...' : chapter?.title}
-            </p>
-          </div>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              router.push('/');
-            }}
-            className="p-2 -mr-2 rounded-md hover:bg-accent transition-colors"
-            aria-label="返回首页"
-          >
-            <Home className="w-4 h-4 text-muted-foreground" />
-          </button>
-        </div>
-      </header>
-
-      {/* === Reading Content === */}
-      <article className="reader-container reader-text py-16 px-5 sm:px-8">
-        {loading ? (
-          <div className="space-y-6 py-8">
-            <div className="h-6 w-2/3 bg-muted rounded animate-pulse mx-auto" />
-            <div className="space-y-4">
-              {['w-[72%]','w-[85%]','w-[68%]','w-[90%]','w-[75%]','w-[88%]','w-[70%]','w-[82%]','w-[77%]','w-[93%]','w-[65%]','w-[80%]'].map((w, i) => (
-                <div
-                  key={i}
-                  className={`h-4 bg-muted rounded animate-pulse ${w}`}
-                />
-              ))}
-            </div>
-          </div>
-        ) : (
-          <>
-            <h1 className="text-xl font-medium text-foreground text-center mb-10">
-              {chapter?.title}
-            </h1>
-            <div className="space-y-0">
-              {chapter?.content.map((paragraph, index) => (
-                <p key={index}>{paragraph}</p>
-              ))}
-            </div>
-            {/* Chapter Navigation at bottom of content */}
-            <div className="mt-16 flex items-center justify-between border-t border-border/40 pt-6">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToChapter(chapter?.prevUrl ?? null);
-                }}
-                disabled={!chapter?.prevUrl}
-                className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                上一章
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToChapter(chapter?.nextUrl ?? null);
-                }}
-                disabled={!chapter?.nextUrl}
-                className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                下一章
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </>
-        )}
-      </article>
-
-      {/* === Footer Controls === */}
-      <footer
-        className={`fixed bottom-0 left-0 right-0 z-40 bg-background/95 backdrop-blur-sm border-t border-border/40 transition-transform duration-300 ease-out safe-area-bottom ${
-          showControls ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        <div className="max-w-[800px] mx-auto px-4 py-3 space-y-3">
-          {/* Top row: TOC + Chapter nav */}
-          <div className="flex items-center justify-between">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowToc(true);
-              }}
-              className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors px-2 py-1.5 rounded-md hover:bg-accent"
-            >
-              <List className="w-4 h-4" />
-              目录
-            </button>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToChapter(chapter?.prevUrl ?? null);
-                }}
-                disabled={!chapter?.prevUrl || loading}
-                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                上一章
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToChapter(chapter?.nextUrl ?? null);
-                }}
-                disabled={!chapter?.nextUrl || loading}
-                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                下一章
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Bottom row: Font + Theme controls */}
-          <div className="flex items-center justify-between gap-4">
-            {/* Font size */}
-            <div className="flex items-center gap-2">
-              <Type className="w-3.5 h-3.5 text-muted-foreground" />
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFontSize(Math.max(12, settings.fontSize - 2));
-                }}
-                className="p-1.5 rounded-md bg-muted hover:bg-border transition-colors"
-                aria-label="减小字号"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <span className="text-xs text-muted-foreground w-6 text-center">
-                {settings.fontSize}
-              </span>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFontSize(Math.min(32, settings.fontSize + 2));
-                }}
-                className="p-1.5 rounded-md bg-muted hover:bg-border transition-colors"
-                aria-label="增大字号"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-
-            {/* Font family */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setFontFamily(settings.fontFamily === 'serif' ? 'sans' : 'serif');
-              }}
-              className="text-xs px-2 py-1 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors"
-            >
-              {settings.fontFamily === 'serif' ? '宋体' : '黑体'}
-            </button>
-
-            {/* Line height */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] text-muted-foreground">行高</span>
-              {[1.6, 1.8, 2.0].map((h) => (
-                <button
-                  key={h}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLineHeight(h);
-                  }}
-                  className={`text-[10px] px-1.5 py-0.5 rounded transition-colors ${
-                    settings.lineHeight === h
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-muted text-muted-foreground hover:bg-border'
-                  }`}
-                >
-                  {h}
-                </button>
-              ))}
-            </div>
-
-            {/* Theme toggle */}
-            <div className="flex items-center gap-1">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setTheme('light');
-                }}
-                className={`p-1.5 rounded-md transition-colors ${
-                  settings.theme === 'light'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                }`}
-                title="浅色"
-              >
-                <Sun className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setTheme('sepia');
-                }}
-                className={`p-1.5 rounded-md transition-colors ${
-                  settings.theme === 'sepia'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                }`}
-                title="护眼"
-              >
-                <Coffee className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setTheme('dark');
-                }}
-                className={`p-1.5 rounded-md transition-colors ${
-                  settings.theme === 'dark'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                }`}
-                title="深色"
-              >
-                <Moon className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </footer>
-
-      {/* === TOC Drawer === */}
-      <div
-        className={`fixed inset-0 z-50 transition-opacity duration-300 ${
-          showToc ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-        }`}
-        onClick={(e) => {
-          e.stopPropagation();
-          setShowToc(false);
-        }}
-      >
-        <div className="absolute inset-0 bg-black/20 backdrop-blur-[1px]" />
-      </div>
-
-      <aside
-        className={`fixed top-0 left-0 bottom-0 z-50 w-[85vw] max-w-sm bg-background border-r border-border/40 shadow-2xl transition-transform duration-300 ease-out ${
-          showToc ? 'translate-x-0' : '-translate-x-full'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex flex-col h-full">
-          <div className="flex items-center justify-between px-4 h-12 border-b border-border/40 shrink-0">
-            <h2 className="text-sm font-medium text-foreground">章节目录</h2>
-            <button
-              onClick={() => setShowToc(false)}
-              className="p-1.5 rounded-md hover:bg-accent transition-colors"
-              aria-label="关闭目录"
-            >
-              <X className="w-4 h-4 text-muted-foreground" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-hidden">
-            {tocLoading ? (
-              <div className="flex items-center justify-center h-full">
-                <Loader2 className="w-5 h-5 text-muted-foreground animate-spin" />
-              </div>
-            ) : tocChapters.length > 0 ? (
-              <ScrollArea className="h-full">
-                <div className="p-2 space-y-0.5">
-                  {tocChapters.map((item) => {
-                    const isActive = item.url === chapterUrl;
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => handleTocChapterClick(item)}
-                        className={`w-full text-left px-3 py-2.5 rounded-md text-sm transition-colors ${
-                          isActive
-                            ? 'bg-primary/10 text-primary font-medium'
-                            : 'text-foreground/80 hover:bg-accent hover:text-foreground'
-                        }`}
-                      >
-                        {item.title}
-                      </button>
-                    );
-                  })}
-                </div>
-              </ScrollArea>
-            ) : (
-              <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                暂无目录数据
-              </div>
-            )}
-          </div>
-        </div>
-      </aside>
+      <ReaderHeader showControls={showControls} loading={loading} chapter={chapter} isOffline={isOffline} />
+      <ReaderContent loading={loading} chapter={chapter} onNavigateChapter={navigateToChapter} />
+      <ReaderControls
+        showControls={showControls}
+        bookProgress={bookProgress}
+        chapter={chapter}
+        tocChapters={tocChapters}
+        loading={loading}
+        downloadingCount={downloadingCount}
+        autoReading={autoReading}
+        autoReadingSpeed={autoReadingSpeed}
+        onShowToc={() => setShowToc(true)}
+        onNavigateChapter={navigateToChapter}
+        onCacheCurrent={handleCacheCurrent}
+        onCacheNext={handleCacheNext}
+        onCacheAll={handleCacheAll}
+        onExportTxt={handleExportTxt}
+        onToggleAutoReading={handleToggleAutoReading}
+        onAdjustAutoReadingSpeed={handleAdjustAutoReadingSpeed}
+      />
+      <TocDrawer
+        showToc={showToc}
+        onClose={() => setShowToc(false)}
+        tocChapters={tocChapters}
+        tocLoading={tocLoading}
+        chapterUrl={chapterUrl}
+        cachedUrls={cachedUrls}
+        onChapterClick={handleTocChapterClick}
+      />
     </main>
   );
 }

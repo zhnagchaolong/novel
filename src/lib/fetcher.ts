@@ -31,14 +31,11 @@ export async function fetchHtml(url: string): Promise<string> {
         'User-Agent': getRandomUA(),
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        'Accept-Encoding': 'gzip, deflate, br',
         Connection: 'keep-alive',
         'Upgrade-Insecure-Requests': '1',
       },
       signal: controller.signal,
     });
-
-    clearTimeout(timeout);
 
     if (!res.ok) {
       throw new FetcherError(
@@ -56,7 +53,6 @@ export async function fetchHtml(url: string): Promise<string> {
     return html;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } catch (err: any) {
-    clearTimeout(timeout);
     if (err.name === 'AbortError') {
       throw new FetcherError('请求超时，请重试', undefined, url);
     }
@@ -66,6 +62,8 @@ export async function fetchHtml(url: string): Promise<string> {
       undefined,
       url
     );
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

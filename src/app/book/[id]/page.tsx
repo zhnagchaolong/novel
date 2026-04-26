@@ -1,10 +1,20 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, User, BookOpen, BookmarkPlus, BookmarkCheck } from 'lucide-react';
+import { ArrowLeft, User, BookOpen, BookmarkPlus, BookmarkCheck, Download, Trash2, Loader2 } from 'lucide-react';
 import { decodeBase64Url } from '@/lib/codec';
 import { proxyImage } from '@/lib/image-proxy';
+import { api } from '@/lib/api-client';
+import {
+  getBookCacheMeta,
+  setBookCacheMeta,
+  removeBookCacheMeta,
+  getCachedChapterCount,
+  isBookFullyCached,
+} from '@/lib/book-cache';
+import { setCachedChapter, deleteCachedChapter } from '@/lib/chapter-cache';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChapterList } from '@/components/chapter-list';
 import { useAppStore } from '@/lib/store';
@@ -24,9 +34,38 @@ export default function BookPage({ params }: BookPageProps) {
   const [error, setError] = useState<string | null>(null);
 
   const shelf = useAppStore((state) => state.shelf);
+  const history = useAppStore((state) => state.history);
   const addToShelf = useAppStore((state) => state.addToShelf);
   const removeFromShelf = useAppStore((state) => state.removeFromShelf);
+  const activeSourceId = useAppStore((state) => state.activeSourceId);
   const isInShelf = bookData ? shelf.some((s) => s.bookUrl === bookData.url) : false;
+
+  const sourceId = useMemo(() => {
+    const shelfItem = shelf.find((s) => s.bookUrl === bookUrl);
+    if (shelfItem?.sourceId) return shelfItem.sourceId;
+    const historyItem = history.find((h) => h.bookUrl === bookUrl);
+    if (historyItem?.sourceId) return historyItem.sourceId;
+    return activeSourceId;
+  }, [shelf, history, bookUrl, activeSourceId]);
+
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadTotal, setDownloadTotal] = useState(0);
+  const [cachedCount, setCachedCount] = useState(0);
+  const [isFullyCached, setIsFullyCached] = useState(false);
+  const abortRef = useRef(false);
+
+  useEffect(() => {
+    if (!bookData) return;
+    const url = bookData.url;
+    async function checkCache() {
+      const count = await getCachedChapterCount(url);
+      const fully = await isBookFullyCached(url);
+      setCachedCount(count);
+      setIsFullyCached(fully);
+    }
+    checkCache();
+  }, [bookData]);
 
   useEffect(() => {
     params.then(({ id }) => {
@@ -45,25 +84,18 @@ export default function BookPage({ params }: BookPageProps) {
 
     async function fetchBook() {
       try {
-        const res = await fetch(`/api/book?url=${encodeURIComponent(bookUrl)}`);
-        const data = await res.json();
-
-        if (!res.ok) {
-          setError(data.error || '获取书籍失败');
-          return;
-        }
-
+        const data = await api.book(bookUrl, sourceId);
         setBookData(data.bookData);
         setChapters(data.chapters);
-      } catch {
-        setError('网络异常，请重试');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '网络异常，请重试');
       } finally {
         setLoading(false);
       }
     }
 
     fetchBook();
-  }, [bookUrl]);
+  }, [bookUrl, activeSourceId]);
 
   const handleChapterClick = useCallback(
     (chapter: ChapterItem) => {
@@ -75,6 +107,73 @@ export default function BookPage({ params }: BookPageProps) {
   const handleBack = useCallback(() => {
     router.back();
   }, [router]);
+
+  const handleDownload = useCallback(async () => {
+    if (downloading) {
+      abortRef.current = true;
+      setDownloading(false);
+      return;
+    }
+
+    if (!bookData || chapters.length === 0) return;
+
+    if (isFullyCached) {
+      await removeBookCacheMeta(bookData.url);
+      for (const ch of chapters) {
+        await deleteCachedChapter(ch.url);
+      }
+      setIsFullyCached(false);
+      setCachedCount(0);
+      return;
+    }
+
+    abortRef.current = false;
+    setDownloading(true);
+    setDownloadTotal(chapters.length);
+    setDownloadProgress(cachedCount);
+
+    let meta = await getBookCacheMeta(bookData.url);
+    if (!meta) {
+      meta = {
+        bookUrl: bookData.url,
+        bookTitle: bookData.title,
+        cachedChapterUrls: [],
+        totalChapters: chapters.length,
+        updatedAt: Date.now(),
+      };
+    }
+    meta.totalChapters = chapters.length;
+
+    const batchSize = 3;
+    for (let i = 0; i < chapters.length; i += batchSize) {
+      if (abortRef.current) break;
+
+      const batch = chapters.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (ch) => {
+          if (abortRef.current) return;
+          if (meta!.cachedChapterUrls.includes(ch.url)) return;
+
+          try {
+            const data = await api.chapter(ch.url, sourceId);
+            await setCachedChapter(ch.url, data);
+            meta!.cachedChapterUrls.push(ch.url);
+            meta!.updatedAt = Date.now();
+          } catch {
+            // Silently fail for individual chapters
+          }
+        })
+      );
+
+      setDownloadProgress(meta.cachedChapterUrls.length);
+      await setBookCacheMeta(meta);
+    }
+
+    const fully = await isBookFullyCached(bookData.url);
+    setIsFullyCached(fully);
+    setCachedCount(meta.cachedChapterUrls.length);
+    setDownloading(false);
+  }, [downloading, bookData, chapters, cachedCount, isFullyCached, activeSourceId]);
 
   if (error) {
     return (
@@ -120,10 +219,12 @@ export default function BookPage({ params }: BookPageProps) {
             {loading ? (
               <Skeleton className="w-full h-full rounded-lg" />
             ) : bookData?.cover ? (
-              <img
+              <Image
                 src={proxyImage(bookData.cover)}
                 alt={bookData.title}
-                className="w-full h-full object-cover"
+                fill
+                unoptimized
+                className="object-cover"
                 onError={(e) => {
                   (e.target as HTMLImageElement).style.display = 'none';
                 }}
@@ -152,34 +253,64 @@ export default function BookPage({ params }: BookPageProps) {
                   {bookData?.intro || '暂无简介'}
                 </p>
                 {!loading && bookData && (
-                  <button
-                    onClick={() => {
-                      if (isInShelf) {
-                        removeFromShelf(bookData.url);
-                      } else {
-                        addToShelf({
-                          bookUrl: bookData.url,
-                          bookTitle: bookData.title,
-                          author: bookData.author,
-                          cover: bookData.cover,
-                          latestChapter: chapters[chapters.length - 1]?.title,
-                        });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors mt-2"
-                  >
-                    {isInShelf ? (
-                      <>
-                        <BookmarkCheck className="w-3.5 h-3.5" />
-                        已在书架
-                      </>
-                    ) : (
-                      <>
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        加入书架
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-2 mt-2">
+                    <button
+                      onClick={() => {
+                        if (isInShelf) {
+                          removeFromShelf(bookData.url);
+                        } else {
+                          addToShelf({
+                            bookUrl: bookData.url,
+                            bookTitle: bookData.title,
+                            author: bookData.author,
+                            cover: bookData.cover,
+                            latestChapter: chapters[chapters.length - 1]?.title,
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      {isInShelf ? (
+                        <>
+                          <BookmarkCheck className="w-3.5 h-3.5" />
+                          已在书架
+                        </>
+                      ) : (
+                        <>
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          加入书架
+                        </>
+                      )}
+                    </button>
+                    <button
+                      onClick={handleDownload}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md bg-muted hover:bg-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                      title={isFullyCached ? '清除离线缓存' : downloading ? '点击取消下载' : '下载全书到本地'}
+                    >
+                      {downloading ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          下载中 {downloadProgress}/{downloadTotal}
+                        </>
+                      ) : isFullyCached ? (
+                        <>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          清除缓存
+                        </>
+                      ) : cachedCount > 0 ? (
+                        <>
+                          <Download className="w-3.5 h-3.5" />
+                          续传 {cachedCount}/{chapters.length}
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3.5 h-3.5" />
+                          下载全书
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )}
               </>
             )}

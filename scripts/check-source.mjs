@@ -1,4 +1,4 @@
-const BASE = 'https://www.xbiquge.la';
+const BASE = 'http://www.xbiqugu.la';
 
 async function check(label, url) {
   try {

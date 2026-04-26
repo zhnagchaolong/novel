@@ -12,15 +12,19 @@ import {
   BookmarkPlus,
   Plus,
   BookMarked,
+  RefreshCw,
 } from 'lucide-react';
 import { SearchBar } from '@/components/search-bar';
 import { BookCard } from '@/components/book-card';
 import { CoverCard } from '@/components/cover-card';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { GroupManager } from '@/components/group-manager';
+import { SourceSelector } from '@/components/source-manager';
 import { useAppStore } from '@/lib/store';
 import { encodeBase64Url } from '@/lib/codec';
 import { deriveCoverUrl } from '@/lib/cover';
+import { api } from '@/lib/api-client';
+import { isBookFullyCached } from '@/lib/book-cache';
 import type { SearchResult } from '@/types';
 import type { TabKey } from '@/lib/store';
 
@@ -44,6 +48,9 @@ export default function Home() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [activeGroup, setActiveGroup] = useState<string>('全部');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateMap, setUpdateMap] = useState<Record<string, boolean>>({});
+  const [fullyCachedMap, setFullyCachedMap] = useState<Record<string, boolean>>({});
 
   const history = useAppStore((state) => state.history);
   const clearHistory = useAppStore((state) => state.clearHistory);
@@ -62,6 +69,7 @@ export default function Home() {
   const clearSearchHistory = useAppStore((state) => state.clearSearchHistory);
   const updateHistoryAuthor = useAppStore((state) => state.updateHistoryAuthor);
   const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
+  const activeSourceId = useAppStore((state) => state.activeSourceId);
 
   const handleSearch = useCallback(async (query: string) => {
     setLoading(true);
@@ -71,21 +79,15 @@ export default function Home() {
     addSearchHistory(query);
 
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || '搜索失败');
-        setResults([]);
-        return;
-      }
-      setResults(data.results || []);
-    } catch {
-      setError('网络异常，请重试');
+      const data = await api.search(query, activeSourceId);
+      setResults(data.results);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '网络异常，请重试');
       setResults([]);
     } finally {
       setLoading(false);
     }
-  }, [addSearchHistory]);
+  }, [addSearchHistory, setActiveTab, activeSourceId]);
 
   const handleBookClick = useCallback(
     (book: SearchResult) => {
@@ -148,6 +150,41 @@ export default function Home() {
     [selected, batchUpdateGroup]
   );
 
+  const handleCheckUpdates = useCallback(async () => {
+    if (checkingUpdates || shelf.length === 0) return;
+    setCheckingUpdates(true);
+
+    const batchSize = 3;
+    const newUpdateMap: Record<string, boolean> = {};
+
+    for (let i = 0; i < shelf.length; i += batchSize) {
+      const batch = shelf.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (item) => {
+          try {
+            const data = await api.book(item.bookUrl, item.sourceId || activeSourceId);
+            const latestChapter = data.chapters[data.chapters.length - 1]?.title;
+            const hasUpdate =
+              data.chapters.length > (item.totalChapters || 0) ||
+              (latestChapter && latestChapter !== item.latestChapter);
+            if (hasUpdate) {
+              newUpdateMap[item.bookUrl] = true;
+              updateShelfProgress(item.bookUrl, {
+                totalChapters: data.chapters.length,
+                latestChapter,
+              });
+            }
+          } catch {
+            // Silently fail for individual books
+          }
+        })
+      );
+    }
+
+    setUpdateMap((prev) => ({ ...prev, ...newUpdateMap }));
+    setCheckingUpdates(false);
+  }, [checkingUpdates, shelf, updateShelfProgress, activeSourceId]);
+
   const groupCounts = useMemo(() => {
     const counts: Record<string, number> = { 全部: shelf.length };
     shelfGroups.forEach((g) => {
@@ -170,31 +207,65 @@ export default function Home() {
     [shelf]
   );
 
-  // Auto-fill missing authors for shelf and history items
+  // Check full cache status for shelf books
+  useEffect(() => {
+    async function checkCache() {
+      const map: Record<string, boolean> = {};
+      await Promise.all(
+        shelf.map(async (item) => {
+          map[item.bookUrl] = await isBookFullyCached(item.bookUrl);
+        })
+      );
+      setFullyCachedMap(map);
+    }
+    checkCache();
+  }, [shelf]);
+
+  // Auto-fill missing authors for shelf and history items (batched, max 3 concurrent)
   useEffect(() => {
     const itemsWithoutAuthor = [
       ...shelf.filter((s) => !s.author).map((s) => ({ type: 'shelf' as const, bookUrl: s.bookUrl })),
       ...history.filter((h) => !h.author).map((h) => ({ type: 'history' as const, bookUrl: h.bookUrl })),
     ];
 
-    // Deduplicate by bookUrl
     const uniqueUrls = Array.from(new Set(itemsWithoutAuthor.map((i) => i.bookUrl)));
+    if (uniqueUrls.length === 0) return;
 
-    for (const bookUrl of uniqueUrls) {
-      fetch(`/api/book?url=${encodeURIComponent(bookUrl)}`)
-        .then((res) => res.json())
-        .then((data) => {
-          const author = data.bookData?.author;
-          if (author) {
-            updateShelfProgress(bookUrl, { author });
-            updateHistoryAuthor(bookUrl, author);
-          }
-        })
-        .catch(() => {
-          // Silently fail
-        });
+    let cancelled = false;
+
+    const sourceIdMap = new Map<string, string>();
+    for (const s of shelf) if (s.sourceId) sourceIdMap.set(s.bookUrl, s.sourceId);
+    for (const h of history) if (h.sourceId) sourceIdMap.set(h.bookUrl, h.sourceId);
+
+    async function fillAuthors() {
+      const batchSize = 3;
+      for (let i = 0; i < uniqueUrls.length; i += batchSize) {
+        if (cancelled) break;
+        const batch = uniqueUrls.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (bookUrl) => {
+            if (cancelled) return;
+            try {
+              const data = await api.book(bookUrl, sourceIdMap.get(bookUrl) || activeSourceId);
+              const author = data.bookData.author;
+              if (author) {
+                updateShelfProgress(bookUrl, { author });
+                updateHistoryAuthor(bookUrl, author);
+              }
+            } catch {
+              // Silently fail
+            }
+          })
+        );
+      }
     }
-  }, [shelf, history, updateShelfProgress, updateHistoryAuthor]);
+
+    fillAuthors();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shelf, history, updateShelfProgress, updateHistoryAuthor, activeSourceId]);
 
   const tabs: { key: TabKey; label: string; icon: typeof Clock; count?: number }[] = [
     { key: 'search', label: '搜索', icon: BookOpen, count: searched ? results.length : undefined },
@@ -207,8 +278,11 @@ export default function Home() {
       {/* Header */}
       <header className="sticky top-0 z-20 bg-background/80 backdrop-blur-sm border-b border-border/40 safe-area-top">
         <div className="max-w-2xl mx-auto px-4 h-12 flex items-center justify-between">
-          <h1 className="text-sm font-medium text-foreground">极简小说阅读器</h1>
-          <ThemeToggle size="sm" />
+          <h1 className="text-sm font-medium text-foreground">清风极简阅读</h1>
+          <div className="flex items-center gap-1">
+            <SourceSelector />
+            <ThemeToggle size="sm" />
+          </div>
         </div>
       </header>
 
@@ -423,16 +497,27 @@ export default function Home() {
                 />
               </div>
               {shelf.length > 0 && (
-                <button
-                  onClick={() => {
-                    setManaging(!managing);
-                    setSelected(new Set());
-                  }}
-                  className="text-xs flex items-center gap-1 px-2.5 py-1 rounded-md bg-muted text-muted-foreground hover:bg-border transition-colors shrink-0"
-                >
-                  <Settings2 className="w-3 h-3" />
-                  {managing ? '完成' : '管理'}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => {
+                      setManaging(!managing);
+                      setSelected(new Set());
+                    }}
+                    className="text-xs flex items-center gap-1 px-2.5 py-1 rounded-md bg-muted text-muted-foreground hover:bg-border transition-colors"
+                  >
+                    <Settings2 className="w-3 h-3" />
+                    {managing ? '完成' : '管理'}
+                  </button>
+                  <button
+                    onClick={handleCheckUpdates}
+                    disabled={checkingUpdates}
+                    className="text-xs flex items-center gap-1 px-2.5 py-1 rounded-md bg-muted text-muted-foreground hover:bg-border transition-colors disabled:opacity-50"
+                    title="检查书架书籍是否有新章节"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                    {checkingUpdates ? '检查中' : '检查更新'}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -452,13 +537,23 @@ export default function Home() {
                         ? `最新: ${item.latestChapter}`
                         : undefined;
 
+                  const hasUpdate = updateMap[item.bookUrl];
+
                   return (
                     <div key={item.bookUrl} className="relative group">
                       <CoverCard
                         cover={item.cover || deriveCoverUrl(item.bookUrl)}
                         title={item.bookTitle}
                         subtitle={item.author || '未知作者'}
-                        badge={remaining !== undefined && remaining > 0 ? `剩 ${remaining} 章` : undefined}
+                        badge={
+                          hasUpdate
+                            ? '有更新'
+                            : fullyCachedMap[item.bookUrl]
+                              ? '已缓存'
+                              : remaining !== undefined && remaining > 0
+                                ? `剩 ${remaining} 章`
+                                : undefined
+                        }
                         progressText={progressText}
                         onClick={() => {
                           if (managing) {
@@ -493,12 +588,21 @@ export default function Home() {
               <div className="text-center py-16 text-muted-foreground/50 text-sm space-y-2">
                 <BookMarked className="w-8 h-8 mx-auto text-muted-foreground/30" />
                 <p>书架为空</p>
-                <p className="text-xs">搜索书籍并点击"加入书架"即可收藏</p>
+                <p className="text-xs">搜索书籍并点击「加入书架」即可收藏</p>
               </div>
             )}
           </div>
         )}
       </section>
+
+      {/* Footer */}
+      <footer className="mt-auto py-6 border-t border-border/40">
+        <div className="max-w-2xl mx-auto px-4 text-center">
+          <p className="text-[11px] text-muted-foreground/60">
+            作者 QQ: 2484588272   欢迎大家提供建议与BUG
+          </p>
+        </div>
+      </footer>
 
       {/* Batch Operation Bar */}
       {managing && selected.size > 0 && (
