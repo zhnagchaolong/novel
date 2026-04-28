@@ -23,6 +23,7 @@ import { SourceSelector } from '@/components/source-manager';
 import { useAppStore } from '@/lib/store';
 import { encodeBase64Url } from '@/lib/codec';
 import { deriveCoverUrl } from '@/lib/cover';
+import { getSource } from '@/lib/source';
 import { api } from '@/lib/api-client';
 import { isBookFullyCached } from '@/lib/book-cache';
 import type { SearchResult } from '@/types';
@@ -391,7 +392,8 @@ export default function Home() {
                   {history.map((item) => {
                     const isSelected = selected.has(item.bookUrl);
                     const inShelf = shelf.some((s) => s.bookUrl === item.bookUrl);
-                    const cover = item.cover || getShelfCover(item.bookUrl) || deriveCoverUrl(item.bookUrl);
+                    const itemSource = item.sourceId ? getSource(item.sourceId) : null;
+                    const cover = item.cover || getShelfCover(item.bookUrl) || deriveCoverUrl(item.bookUrl, itemSource);
                     return (
                       <div key={item.bookUrl} className="relative group">
                         <CoverCard
@@ -542,7 +544,7 @@ export default function Home() {
                   return (
                     <div key={item.bookUrl} className="relative group">
                       <CoverCard
-                        cover={item.cover || deriveCoverUrl(item.bookUrl)}
+                        cover={item.cover || deriveCoverUrl(item.bookUrl, item.sourceId ? getSource(item.sourceId) : null)}
                         title={item.bookTitle}
                         subtitle={item.author || '未知作者'}
                         badge={

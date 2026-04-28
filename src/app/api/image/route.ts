@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSource } from '@/lib/source';
+import { getAllSources } from '@/lib/source';
 
-const ALLOWED_IMAGE_DOMAINS = [
-  ...(getSource()?.domainAliases ?? []),
-  'xbiquge.la',
-  'www.xbiquge.la',
-  'xbiqugu.la',
-  'www.xbiqugu.la',
-];
+// Dynamically allow all configured source domains so custom sources work too.
+const ALLOWED_IMAGE_DOMAINS = getAllSources().flatMap((s) => [
+  new URL(s.base).hostname,
+  ...s.domainAliases,
+]);
 
 function isAllowedImageUrl(url: string): boolean {
   try {

@@ -7,16 +7,131 @@ import type { BookData, ChapterItem } from '@/types';
 
 export { type BookData, type ChapterItem };
 
-
+const MAX_LIST_PAGES = 20;
+const LIST_PAGE_BATCH = 3;
 
 function toAbsoluteUrl(href: string, base: string): string {
   if (href.startsWith('http')) return href;
-  const baseUrl = new URL(base);
-  if (href.startsWith('/')) {
-    return `${baseUrl.origin}${href}`;
+  return new URL(href, base).href;
+}
+
+function cleanIntro(text: string, cleaners: SourceConfig['introCleaners']): string {
+  let cleaned = text;
+  if (cleaners) {
+    for (const c of cleaners) {
+      const regex = new RegExp(c.pattern, c.flags || '');
+      cleaned = cleaned.replace(regex, c.replacement || '');
+    }
   }
-  const path = baseUrl.pathname.replace(/\/+$/, '');
-  return `${baseUrl.origin}${path}/${href}`;
+  return cleaned.replace(/\s+/g, ' ').trim();
+}
+
+function extractChaptersFromHtml(
+  html: string,
+  source: SourceConfig,
+  bookUrl: string,
+  seen: Set<string>
+): ChapterItem[] {
+  const $ = loadCheerio(html);
+  const chapters: ChapterItem[] = [];
+
+  const extract = (selector: string) => {
+    $(selector).each((_, el) => {
+      const $a = $(el);
+      const chapterTitle = $a.text().trim();
+      const href = $a.attr('href') || '';
+
+      if (!chapterTitle || href === 'javascript:;' || href === '#' || href === '') return;
+      if (selector === '#list a' && $a.closest('dt').length > 0) return;
+
+      const chapterUrl = toAbsoluteUrl(href, bookUrl);
+      if (seen.has(chapterUrl)) return;
+      seen.add(chapterUrl);
+
+      chapters.push({
+        id: encodeBase64Url(chapterUrl),
+        title: chapterTitle,
+        url: chapterUrl,
+      });
+    });
+  };
+
+  extract(source.selectors.chapterList);
+  for (const fallback of source.selectors.chapterFallbacks) {
+    if (chapters.length >= 5) break;
+    extract(fallback);
+  }
+
+  return chapters;
+}
+
+async function fetchPaginatedChapterList(
+  source: SourceConfig,
+  bookUrl: string,
+  seen: Set<string>,
+  firstHtml?: string
+): Promise<ChapterItem[]> {
+  const allChapters: ChapterItem[] = [];
+
+  // Page 1: reuse already-fetched HTML if provided, otherwise fetch fresh
+  const html = firstHtml || await fetchHtml(bookUrl);
+  const firstPageChapters = extractChaptersFromHtml(html, source, bookUrl, seen);
+  allChapters.push(...firstPageChapters);
+
+  const pageSelector = source.selectors.chapterListPages;
+  if (!pageSelector) {
+    return allChapters;
+  }
+
+  // Parse pagination links from page 1
+  const $first = loadCheerio(html);
+  const pageLinks: { page: number; url: string }[] = [];
+  $first(pageSelector).each((_, el) => {
+    const href = $first(el).attr('href') || '';
+    const text = $first(el).text().trim();
+    // Extract page number from URL like /cid/bid/index_2.html or text like "2"
+    const pageMatch = href.match(/index_(\d+)\.html/);
+    const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : parseInt(text, 10);
+    if (!isNaN(pageNum) && pageNum > 1) {
+      pageLinks.push({ page: pageNum, url: toAbsoluteUrl(href, bookUrl) });
+    }
+  });
+
+  if (pageLinks.length === 0) {
+    return allChapters;
+  }
+
+  // Determine max page and build sequential URLs
+  const maxPage = Math.min(Math.max(...pageLinks.map((p) => p.page)), MAX_LIST_PAGES);
+  const sampleUrl = pageLinks[0].url;
+  // Derive URL template from sample, e.g. https://www.ciluke.com/84/84604/index_2.html
+  const urlTemplate = sampleUrl.replace(/index_\d+\.html$/, 'index_{page}.html');
+
+  // Fetch remaining pages in parallel batches to reduce total latency
+  for (let page = 2; page <= maxPage; page += LIST_PAGE_BATCH) {
+    const batchUrls: string[] = [];
+    for (let i = 0; i < LIST_PAGE_BATCH && page + i <= maxPage; i++) {
+      batchUrls.push(urlTemplate.replace('{page}', String(page + i)));
+    }
+
+    const htmls = await Promise.all(
+      batchUrls.map(async (pageUrl) => {
+        try {
+          return await fetchHtml(pageUrl);
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    for (const pageHtml of htmls) {
+      if (!pageHtml) continue;
+      const pageChapters = extractChaptersFromHtml(pageHtml, source, bookUrl, seen);
+      allChapters.push(...pageChapters);
+    }
+  }
+
+  return allChapters;
 }
 
 export async function GET(request: NextRequest) {
@@ -70,31 +185,29 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Extract author from "作者：xxx" text
+    // Extract author
     let author = '';
     $(source.selectors.bookAuthor).each((_, el) => {
+      if (author) return;
       const text = $(el).text().trim();
-      const match = text.match(/作\s*者[：:]\s*(.+)/);
-      if (match) {
-        author = match[1].trim();
+      if (source.authorRegex) {
+        const match = text.match(new RegExp(source.authorRegex));
+        if (match) {
+          author = match[1].trim();
+        }
+      } else {
+        author = text;
       }
     });
 
-    const intro = $(source.selectors.bookIntro)
-      .text()
-      .replace(/手机阅读.*免费阅读/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const intro = cleanIntro($(source.selectors.bookIntro).text(), source.introCleaners);
 
     let cover = $(source.selectors.bookCover).attr('src') || '';
-    // Normalize cover URL: resolve relative paths, force https, unify domain aliases
     if (cover) {
       if (!cover.startsWith('http')) {
         cover = new URL(cover, url).href;
       }
-      // Force https to avoid mixed-content in browser
       cover = cover.replace(/^http:/, 'https:');
-      // Unify domain aliases (e.g. xbiqugu.la -> xbiquge.la)
       if (source.domainAliases) {
         for (const alias of source.domainAliases) {
           cover = cover.replace(new RegExp(`https://(www\\.)?${alias.replace(/\./g, '\\.')}`, 'g'), source.base);
@@ -102,40 +215,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const chapters: ChapterItem[] = [];
     const seen = new Set<string>();
-
-    // Robust chapter extraction with fallbacks for volume-based structures
-    const extractChapters = (selector: string) => {
-      $(selector).each((_, el) => {
-        const $a = $(el);
-        const chapterTitle = $a.text().trim();
-        const href = $a.attr('href') || '';
-
-        if (!chapterTitle || href === 'javascript:;' || href === '#' || href === '') return;
-        // Skip volume titles inside <dt> when using broad selector
-        if (selector === '#list a' && $a.closest('dt').length > 0) return;
-
-        const chapterUrl = toAbsoluteUrl(href, url);
-        if (seen.has(chapterUrl)) return;
-        seen.add(chapterUrl);
-
-        chapters.push({
-          id: encodeBase64Url(chapterUrl),
-          title: chapterTitle,
-          url: chapterUrl,
-        });
-      });
-    };
-
-    // Strategy 1: Primary chapter selector
-    extractChapters(source.selectors.chapterList);
-
-    // Strategy 2: Fallback selectors for different DOM structures
-    for (const fallback of source.selectors.chapterFallbacks) {
-      if (chapters.length >= 5) break;
-      extractChapters(fallback);
-    }
+    const chapters = await fetchPaginatedChapterList(source, url, seen, html);
 
     return NextResponse.json({
       bookData: {

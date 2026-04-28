@@ -6,9 +6,7 @@ import type { ChapterData } from '@/types';
 
 export { type ChapterData };
 
-
-
-const AD_PATTERNS = [
+const GLOBAL_AD_PATTERNS = [
   /最新网址：.*?\s*/gi,
   /请记住本书首发域名：.*?。/gi,
   /手机阅读.*?(?:免费阅读|无弹窗)/gi,
@@ -28,9 +26,20 @@ const AD_PATTERNS = [
   /【告知书友.*?】/gi,
 ];
 
-function cleanAdText(text: string): string {
+function buildAdPatterns(source?: SourceConfig): RegExp[] {
+  const patterns = [...GLOBAL_AD_PATTERNS];
+  if (source?.adPatterns) {
+    for (const p of source.adPatterns) {
+      patterns.push(new RegExp(p.pattern, p.flags || ''));
+    }
+  }
+  return patterns;
+}
+
+function cleanAdText(text: string, source?: SourceConfig): string {
+  const patterns = buildAdPatterns(source);
   let cleaned = text;
-  for (const pattern of AD_PATTERNS) {
+  for (const pattern of patterns) {
     cleaned = cleaned.replace(pattern, '');
   }
   return cleaned
@@ -40,10 +49,87 @@ function cleanAdText(text: string): string {
     .trim();
 }
 
+function extractParagraphs(html: string, contentSelector: string): string[] {
+  const $ = loadCheerio(html);
+  const $content = $(contentSelector);
+  if (!$content.length) return [];
+
+  $content.find('script, style, ins, iframe, div').remove();
+
+  const paragraphs: string[] = [];
+  const $paragraphs = $content.find('p');
+  if ($paragraphs.length > 3) {
+    $paragraphs.each((_, el) => {
+      const text = $(el).text().trim();
+      if (text.length > 0) paragraphs.push(text);
+    });
+  } else {
+    const parts = ($content.html() || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .split(/<br\s*\/?>/i);
+    for (const part of parts) {
+      const text = loadCheerio(part).text().trim();
+      if (text.length > 0) paragraphs.push(text);
+    }
+  }
+  return paragraphs;
+}
+
+/**
+ * Detect content pagination marker in paragraphs.
+ * Supports multiple formats: 第(1/3)页, 第1/3页, (1/3), 1/3
+ */
+function detectContentPagination(paragraphs: string[]): { current: number; total: number } | null {
+  const patterns = [
+    /第[\s]*[（(](\d+)[/／](\d+)[)）][\s]*[页]?/,
+    /第[\s]*(\d+)[/／](\d+)[\s]*[页]?/,
+    /[（(](\d+)[/／](\d+)[)）]/,
+    /(\d+)[/／](\d+)[\s]*[页]/,
+  ];
+  for (const p of paragraphs) {
+    for (const regex of patterns) {
+      const match = p.match(regex);
+      if (match) {
+        const current = parseInt(match[1], 10);
+        const total = parseInt(match[2], 10);
+        if (total > 1 && current >= 1 && current <= total) {
+          return { current, total };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Detect content pagination by looking at page links in the DOM.
+ * Returns the highest page number found.
+ */
+function detectPaginationFromLinks(html: string, pageSelector: string, chapterUrl: string): number {
+  const $ = loadCheerio(html);
+  let maxPage = 1;
+  $(pageSelector).each((_, el) => {
+    const href = $(el).attr('href') || '';
+    const text = $(el).text().trim();
+    // Match _N.html or index_N.html
+    const pageMatch = href.match(/[_-](\d+)\.html/);
+    const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : parseInt(text, 10);
+    if (!isNaN(pageNum) && pageNum > maxPage) {
+      maxPage = pageNum;
+    }
+  });
+  return maxPage;
+}
+
+function getNextContentPageUrl(currentUrl: string, nextPage: number): string | null {
+  if (!currentUrl.endsWith('.html')) return null;
+  const base = currentUrl.replace(/\.html$/, '');
+  // Strip any existing _N suffix before appending the new page number
+  return base.replace(/_\d+$/, '') + `_${nextPage}.html`;
+}
+
 function extractChapterTitle(pageTitle: string): { bookTitle: string; chapterTitle: string } {
-  // Supported formats:
-  //   Normal:   "斗破苍穹 第一章 陨落的天才_玄幻小说_香书小说"
-  //   Volume:   "诡秘之主_小丑 第一章 绯红_玄幻小说_香书小说"
   const parts = pageTitle.split(/[_\-|]/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) {
     return { bookTitle: pageTitle, chapterTitle: pageTitle };
@@ -51,7 +137,6 @@ function extractChapterTitle(pageTitle: string): { bookTitle: string; chapterTit
 
   const chapterPattern = /第[一二三四五六七八九十百千零\d\s]+章|第[一二三四五六七八九十百千零\d\s]+节|第[一二三四五六七八九十百千零\d\s]+回/;
 
-  // Find the part that contains chapter indicator
   let chapterIdx = -1;
   for (let i = 0; i < parts.length; i++) {
     if (chapterPattern.test(parts[i])) {
@@ -61,7 +146,6 @@ function extractChapterTitle(pageTitle: string): { bookTitle: string; chapterTit
   }
 
   if (chapterIdx === 0) {
-    // "BookName 第X章 xxx" — split by first space
     const first = parts[0];
     const spaceIdx = first.indexOf(' ');
     if (spaceIdx > 0) {
@@ -74,18 +158,95 @@ function extractChapterTitle(pageTitle: string): { bookTitle: string; chapterTit
   }
 
   if (chapterIdx > 0) {
-    // "BookName_Volume 第X章 xxx" — volume-based book
     return {
       bookTitle: parts[0],
       chapterTitle: parts[chapterIdx],
     };
   }
 
-  // Fallback: no chapter marker found
   if (parts.length >= 2) {
     return { bookTitle: parts[0], chapterTitle: parts[1] };
   }
   return { bookTitle: parts[0], chapterTitle: parts[0] };
+}
+
+function extractNavLinks(html: string, navSelector: string, chapterUrl: string) {
+  const $ = loadCheerio(html);
+  let prevUrl: string | null = null;
+  let nextUrl: string | null = null;
+  let tocUrl: string | null = null;
+
+  $(navSelector).each((_, el) => {
+    const $a = $(el);
+    const text = $a.text().trim();
+    const href = $a.attr('href') || '';
+
+    if (href === 'javascript:;' || href === '#' || !href) return;
+
+    const absUrl = href.startsWith('http') ? href : new URL(href, chapterUrl).href;
+
+    if (text.includes('上一章')) prevUrl = absUrl;
+    else if (text.includes('下一章')) nextUrl = absUrl;
+    else if (text.includes('目录') || text.includes('章节目录')) tocUrl = absUrl;
+  });
+
+  if (!tocUrl) {
+    const urlObj = new URL(chapterUrl);
+    const pathParts = urlObj.pathname.split('/');
+    pathParts.pop();
+    tocUrl = `${urlObj.origin}${pathParts.join('/')}/`;
+  }
+
+  return { prevUrl, nextUrl, tocUrl };
+}
+
+async function fetchPaginatedChapterContent(
+  url: string,
+  source: SourceConfig,
+  firstHtml?: string
+): Promise<{ paragraphs: string[]; nav: { prevUrl: string | null; nextUrl: string | null; tocUrl: string | null } }> {
+  const allParagraphs: string[] = [];
+
+  // Fetch first page (reuse provided HTML if available)
+  const html = firstHtml || await fetchHtml(url);
+  const firstParas = extractParagraphs(html, source.selectors.chapterContent);
+  allParagraphs.push(...firstParas);
+
+  const nav = extractNavLinks(html, source.selectors.chapterNav, url);
+
+  // Strategy 1: detect pagination from "第(X/Y)页" marker in text
+  const markerPagination = detectContentPagination(firstParas);
+  let maxPage = markerPagination?.total ?? 1;
+
+  // Strategy 2: detect pagination from page links in DOM (fallback / confirmation)
+  if (source.selectors.chapterContentPages) {
+    const linkMaxPage = detectPaginationFromLinks(html, source.selectors.chapterContentPages, url);
+    if (linkMaxPage > maxPage) {
+      maxPage = linkMaxPage;
+    }
+  }
+
+  if (maxPage <= 1) {
+    return { paragraphs: allParagraphs, nav };
+  }
+
+  // Fetch remaining content pages
+  const startPage = markerPagination ? markerPagination.current + 1 : 2;
+  for (let page = startPage; page <= maxPage; page++) {
+    const pageUrl = getNextContentPageUrl(url, page);
+    if (!pageUrl) break;
+    try {
+      console.log('[chapter] fetching sub-page:', pageUrl);
+      const pageHtml = await fetchHtml(pageUrl);
+      const paras = extractParagraphs(pageHtml, source.selectors.chapterContent);
+      allParagraphs.push(...paras);
+    } catch (err) {
+      console.error('[chapter] sub-page failed:', pageUrl, err);
+      break;
+    }
+  }
+
+  return { paragraphs: allParagraphs, nav };
 }
 
 export async function GET(request: NextRequest) {
@@ -129,49 +290,13 @@ export async function GET(request: NextRequest) {
 
   try {
     const html = await fetchHtml(url);
-    const $ = loadCheerio(html);
+    const pageTitle = html.match(/<title>(.*?)<\/title>/i)?.[1] || '';
+    const { bookTitle, chapterTitle } = extractChapterTitle(pageTitle.trim());
 
-    const pageTitle = $('title').text().trim();
-    const { bookTitle, chapterTitle } = extractChapterTitle(pageTitle);
+    const { paragraphs, nav } = await fetchPaginatedChapterContent(url, source, html);
 
-    const $content = $(source.selectors.chapterContent);
-    if (!$content.length) {
-      return NextResponse.json(
-        { error: '未找到章节正文，请检查链接或更换来源' },
-        { status: 404 }
-      );
-    }
-
-    // Remove script/style tags inside content
-    $content.find('script, style, ins, iframe, div').remove();
-
-    // Extract paragraphs: split by <br> tags or use <p> tags
-    const rawHtml = $content.html() || '';
-    const paragraphs: string[] = [];
-
-    // Strategy 1: If there are <p> tags with substantial text, use them
-    const $paragraphs = $content.find('p');
-    if ($paragraphs.length > 3) {
-      $paragraphs.each((_, el) => {
-        const text = $(el).text().trim();
-        if (text.length > 0) paragraphs.push(text);
-      });
-    } else {
-      // Strategy 2: Split by <br> tags
-      const parts = rawHtml
-        .replace(/<script[\s\S]*?<\/script>/gi, '')
-        .replace(/<style[\s\S]*?<\/style>/gi, '')
-        .split(/<br\s*\/?>/i);
-
-      for (const part of parts) {
-        const text = loadCheerio(part).text().trim();
-        if (text.length > 0) paragraphs.push(text);
-      }
-    }
-
-    // Clean ads and filter empty lines
     const content = sanitizeParagraphs(
-      paragraphs.map((p) => cleanAdText(p))
+      paragraphs.map((p) => cleanAdText(p, source))
     );
 
     if (content.length === 0) {
@@ -181,43 +306,13 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Navigation links
-    let prevUrl: string | null = null;
-    let nextUrl: string | null = null;
-    let tocUrl: string | null = null;
-
-    const $nav = $(source.selectors.chapterNav);
-    $nav.each((_, el) => {
-      const $a = $(el);
-      const text = $a.text().trim();
-      const href = $a.attr('href') || '';
-
-      if (href === 'javascript:;' || href === '#' || !href) return;
-
-      const absUrl = href.startsWith('http')
-        ? href
-        : new URL(href, url).href;
-
-      if (text.includes('上一章')) prevUrl = absUrl;
-      else if (text.includes('下一章')) nextUrl = absUrl;
-      else if (text.includes('目录') || text.includes('章节目录')) tocUrl = absUrl;
-    });
-
-    // Fallback: derive toc URL from chapter URL
-    if (!tocUrl) {
-      const urlObj = new URL(url);
-      const pathParts = urlObj.pathname.split('/');
-      pathParts.pop(); // remove chapter.html
-      tocUrl = `${urlObj.origin}${pathParts.join('/')}/`;
-    }
-
     return NextResponse.json({
       title: chapterTitle,
       bookTitle,
       content,
-      prevUrl,
-      nextUrl,
-      tocUrl,
+      prevUrl: nav.prevUrl,
+      nextUrl: nav.nextUrl,
+      tocUrl: nav.tocUrl,
       url,
     });
   } catch (err: unknown) {

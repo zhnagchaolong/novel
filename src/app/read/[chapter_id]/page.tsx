@@ -99,21 +99,20 @@ export default function ReadPage({ params }: ReadPageProps) {
     checkOffline();
   }, [chapterUrl, addReadingWords]);
 
-  // Load cached chapter urls for this book
+  // Load cached chapter urls for this book.
+  // When tocUrl changes, reset cachedUrls to avoid mixing cache state across books.
   useEffect(() => {
     if (!chapter?.tocUrl) return;
     const tocUrl = chapter.tocUrl;
     async function loadCached() {
       const meta = await getBookCacheMeta(tocUrl);
+      const next = new Set<string>();
       if (meta) {
-        setCachedUrls((prev) => {
-          const next = new Set(prev);
-          for (const url of meta.cachedChapterUrls) {
-            next.add(url);
-          }
-          return next;
-        });
+        for (const url of meta.cachedChapterUrls) {
+          next.add(url);
+        }
       }
+      setCachedUrls(next);
     }
     loadCached();
   }, [chapter?.tocUrl]);

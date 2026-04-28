@@ -9,11 +9,96 @@ import type { SearchResult } from '@/types';
 export { type SearchResult };
 
 function normalizeUrl(url: string, base: string): string {
+  if (!url.startsWith('http')) {
+    return new URL(url, base).href;
+  }
   const domain = base.replace(/^https?:\/\//, '');
   return url
     .replace(new RegExp(`^http://www\\.${domain.replace(/\./g, '\\.')}`), base)
     .replace(new RegExp(`^http://\\.${domain.replace(/\./g, '\\.')}`), base)
     .replace(new RegExp(`^https://www\\.${domain.replace(/\./g, '\\.')}`), base);
+}
+
+function extractCoverFromRow(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  $row: any,
+  source: SourceConfig
+): string | undefined {
+  const selectors = [source.selectors.searchResultCover, 'img'].filter(Boolean);
+  for (const sel of selectors) {
+    const $img = $row.find(sel).first();
+    const src = $img.attr('src') || $img.attr('data-src') || $img.attr('data-original');
+    if (src && src.trim() && !src.startsWith('data:')) {
+      return normalizeUrl(src.trim(), source.base);
+    }
+  }
+  return undefined;
+}
+
+function extractSearchResult(
+  $: ReturnType<typeof loadCheerio>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  $row: any,
+  source: SourceConfig
+): SearchResult | null {
+  const s = source.selectors;
+
+  // Title & URL
+  const titleEl = s.searchResultTitle ? $row.find(s.searchResultTitle).first() : $row.find('a').first();
+  let title = titleEl.text().trim();
+  const url = normalizeUrl(
+    (s.searchResultUrl ? $row.find(s.searchResultUrl).first().attr('href') : titleEl.attr('href')) || '',
+    source.base
+  );
+
+  if (!title || !url) return null;
+
+  // Strip category prefix like "[网游]书名"
+  title = title.replace(/^\[.+?\]\s*/, '');
+
+  // Author
+  let author = '';
+  if (s.searchResultAuthor) {
+    const authorEls = $row.find(s.searchResultAuthor);
+    authorEls.each((_i: number, el: unknown) => {
+      if (author) return;
+      const text = $(el as Parameters<typeof $>[0]).text().trim();
+      const match = text.match(/作\s*者[：:]\s*(.+)/);
+      if (match) {
+        author = match[1].trim();
+      }
+    });
+    // Fallback: if no "作者：" pattern found, use first matched element's text directly
+    if (!author && authorEls.length > 0) {
+      author = authorEls.first().text().trim();
+    }
+  }
+
+  // Latest chapter
+  let latestChapter = '';
+  if (s.searchResultLatest) {
+    const latestEls = $row.find(s.searchResultLatest);
+    latestEls.each((_i: number, el: unknown) => {
+      if (latestChapter) return;
+      const text = $(el as Parameters<typeof $>[0]).text().trim();
+      if (/最新章节[：:]/.test(text)) {
+        const linkText = $(el as Parameters<typeof $>[0]).find('a').text().trim();
+        latestChapter = linkText || text.replace(/.*最新章节[：:]\s*/, '').trim();
+      }
+    });
+  }
+
+  // Cover image from search results
+  const cover = extractCoverFromRow($row, source) || deriveCoverUrl(url, source);
+
+  return {
+    id: encodeBase64Url(url),
+    title,
+    author,
+    cover,
+    latestChapter,
+    url,
+  };
 }
 
 export async function GET(request: NextRequest) {
@@ -49,9 +134,10 @@ export async function GET(request: NextRequest) {
   }
 
   const SEARCH_BASE = source.base + source.searchPath;
+  const searchKeyName = source.searchKeyName || 'searchkey';
 
   try {
-    const searchUrl = `${SEARCH_BASE}?searchkey=${encodeURIComponent(q)}`;
+    const searchUrl = `${SEARCH_BASE}?${searchKeyName}=${encodeURIComponent(q)}`;
     console.log('[search] fetching:', searchUrl);
     const html = await fetchHtml(searchUrl);
     const $ = loadCheerio(html);
@@ -59,30 +145,12 @@ export async function GET(request: NextRequest) {
     const results: SearchResult[] = [];
     const seen = new Set<string>();
 
-    $('table.grid tr').slice(1).each((_, row) => {
-      const tds = $(row).find('td');
-      if (tds.length < 3) return;
-
-      const titleLink = tds.eq(0).find('a');
-      const title = titleLink.text().trim();
-      const url = normalizeUrl(titleLink.attr('href') || '', source.base);
-      const latestChapter = tds.eq(1).text().trim();
-      const author = tds.eq(2).text().trim();
-
-      if (!title || !url) return;
-
-      // Deduplicate by URL
-      if (seen.has(url)) return;
-      seen.add(url);
-
-      results.push({
-        id: encodeBase64Url(url),
-        title,
-        author,
-        cover: deriveCoverUrl(url),
-        latestChapter,
-        url,
-      });
+    $(source.selectors.searchResultRow).each((_, row) => {
+      const result = extractSearchResult($, $(row), source);
+      if (!result) return;
+      if (seen.has(result.url)) return;
+      seen.add(result.url);
+      results.push(result);
     });
 
     return NextResponse.json({

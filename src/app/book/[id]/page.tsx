@@ -215,7 +215,7 @@ export default function BookPage({ params }: BookPageProps) {
       <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
         {/* Book Info */}
         <section className="flex gap-4">
-          <div className="shrink-0 w-20 h-28 rounded-lg bg-muted flex items-center justify-center overflow-hidden">
+          <div className="relative shrink-0 w-20 h-28 rounded-lg bg-muted flex items-center justify-center overflow-hidden">
             {loading ? (
               <Skeleton className="w-full h-full rounded-lg" />
             ) : bookData?.cover ? (
