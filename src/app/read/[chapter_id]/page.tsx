@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { encodeBase64Url, decodeBase64Url } from '@/lib/codec';
 import { getCachedChapter, setCachedChapter } from '@/lib/chapter-cache';
 import { addCachedChapterToMeta } from '@/lib/book-cache';
@@ -81,13 +81,17 @@ export default function ReadPage({ params }: ReadPageProps) {
   const isFetchingTocRef = useRef(false);
   const hasScannedRef = useRef<string>('');
 
+  const searchParams = useSearchParams();
+  // Read source from URL query param, fallback to shelf/history/activeSourceId
+  const urlSourceId = searchParams.get('source');
   const sourceId = useMemo(() => {
+    if (urlSourceId) return urlSourceId;
     const historyItem = history.find((h) => h.chapterUrl === chapterUrl);
     if (historyItem?.sourceId) return historyItem.sourceId;
     const shelfItem = shelf.find((s) => s.currentChapterUrl === chapterUrl);
     if (shelfItem?.sourceId) return shelfItem.sourceId;
     return activeSourceId;
-  }, [history, shelf, chapterUrl, activeSourceId]);
+  }, [history, shelf, chapterUrl, activeSourceId, urlSourceId]);
 
   // Check if current chapter is available offline
   useEffect(() => {
@@ -398,9 +402,10 @@ export default function ReadPage({ params }: ReadPageProps) {
       }
       setShowControls(false);
       const id = encodeBase64Url(url);
-      router.push(`/read/${id}`);
+      const sourceParam = sourceId ? `?source=${encodeURIComponent(sourceId)}` : '';
+      router.push(`/read/${id}${sourceParam}`);
     },
-    [router, chapterUrl, setReadingPosition]
+    [router, chapterUrl, setReadingPosition, sourceId]
   );
 
   const handleTocChapterClick = useCallback(

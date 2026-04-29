@@ -54,7 +54,9 @@ function extractParagraphs(html: string, contentSelector: string): string[] {
   const $content = $(contentSelector);
   if (!$content.length) return [];
 
-  $content.find('script, style, ins, iframe, div').remove();
+  // Only remove known ad/malicious tags. Do NOT remove <div> because some
+  // sources (e.g. ciluke with Bootstrap grid) wrap chapter content in divs.
+  $content.find('script, style, ins, iframe').remove();
 
   const paragraphs: string[] = [];
   const $paragraphs = $content.find('p');
@@ -78,7 +80,7 @@ function extractParagraphs(html: string, contentSelector: string): string[] {
 
 /**
  * Detect content pagination marker in paragraphs.
- * Supports multiple formats: 第(1/3)页, 第1/3页, (1/3), 1/3
+ * Supports multiple formats: 第(1/3)页, 第1/3页, (1/3), 1/3, 第1页/共3页
  */
 function detectContentPagination(paragraphs: string[]): { current: number; total: number } | null {
   const patterns = [
@@ -86,6 +88,8 @@ function detectContentPagination(paragraphs: string[]): { current: number; total
     /第[\s]*(\d+)[/／](\d+)[\s]*[页]?/,
     /[（(](\d+)[/／](\d+)[)）]/,
     /(\d+)[/／](\d+)[\s]*[页]/,
+    /第(\d+)页\s*\/\s*共(\d+)页/,
+    /第(\d+)页\/共(\d+)页/,
   ];
   for (const p of paragraphs) {
     for (const regex of patterns) {
@@ -103,16 +107,43 @@ function detectContentPagination(paragraphs: string[]): { current: number; total
 }
 
 /**
+ * Fallback: scan raw HTML for pagination markers.
+ * This catches markers that might have been stripped during paragraph extraction.
+ */
+function detectContentPaginationInHtml(html: string): { current: number; total: number } | null {
+  const patterns = [
+    /第[\s]*[（(](\d+)[/／](\d+)[)）][\s]*[页]?/,
+    /第[\s]*(\d+)[/／](\d+)[\s]*[页]?/,
+    /第(\d+)页\s*\/\s*共(\d+)页/,
+    /第(\d+)页\/共(\d+)页/,
+  ];
+  for (const regex of patterns) {
+    const match = html.match(regex);
+    if (match) {
+      const current = parseInt(match[1], 10);
+      const total = parseInt(match[2], 10);
+      if (total > 1 && current >= 1 && current <= total) {
+        return { current, total };
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Detect content pagination by looking at page links in the DOM.
  * Returns the highest page number found.
  */
+const MAX_CONTENT_PAGES = 10;
+const CONTENT_PAGE_BATCH = 3;
+
 function detectPaginationFromLinks(html: string, pageSelector: string, chapterUrl: string): number {
   const $ = loadCheerio(html);
   let maxPage = 1;
   $(pageSelector).each((_, el) => {
     const href = $(el).attr('href') || '';
     const text = $(el).text().trim();
-    // Match _N.html or index_N.html
+    // Match _N.html or index_N.html in href
     const pageMatch = href.match(/[_-](\d+)\.html/);
     const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : parseInt(text, 10);
     if (!isNaN(pageNum) && pageNum > maxPage) {
@@ -214,11 +245,13 @@ async function fetchPaginatedChapterContent(
 
   const nav = extractNavLinks(html, source.selectors.chapterNav, url);
 
-  // Strategy 1: detect pagination from "第(X/Y)页" marker in text
+  // Strategy 1: detect pagination from "第(X/Y)页" marker in extracted text
   const markerPagination = detectContentPagination(firstParas);
-  let maxPage = markerPagination?.total ?? 1;
+  // Strategy 1b: fallback to raw HTML scan (paragraph extraction may strip divs/br)
+  const htmlPagination = detectContentPaginationInHtml(html);
+  let maxPage = markerPagination?.total ?? htmlPagination?.total ?? 1;
 
-  // Strategy 2: detect pagination from page links in DOM (fallback / confirmation)
+  // Strategy 2: detect pagination from page links in DOM (confirmation)
   if (source.selectors.chapterContentPages) {
     const linkMaxPage = detectPaginationFromLinks(html, source.selectors.chapterContentPages, url);
     if (linkMaxPage > maxPage) {
@@ -230,19 +263,29 @@ async function fetchPaginatedChapterContent(
     return { paragraphs: allParagraphs, nav };
   }
 
-  // Fetch remaining content pages
+  // Cap total pages to avoid unbounded requests
+  maxPage = Math.min(maxPage, MAX_CONTENT_PAGES);
+
+  // Fetch remaining content pages in parallel batches to reduce latency
   const startPage = markerPagination ? markerPagination.current + 1 : 2;
-  for (let page = startPage; page <= maxPage; page++) {
-    const pageUrl = getNextContentPageUrl(url, page);
-    if (!pageUrl) break;
-    try {
-      console.log('[chapter] fetching sub-page:', pageUrl);
-      const pageHtml = await fetchHtml(pageUrl);
-      const paras = extractParagraphs(pageHtml, source.selectors.chapterContent);
-      allParagraphs.push(...paras);
-    } catch (err) {
-      console.error('[chapter] sub-page failed:', pageUrl, err);
-      break;
+  for (let page = startPage; page <= maxPage; page += CONTENT_PAGE_BATCH) {
+    const batchEnd = Math.min(page + CONTENT_PAGE_BATCH - 1, maxPage);
+    const batchPromises: Promise<string[] | null>[] = [];
+    for (let p = page; p <= batchEnd; p++) {
+      const pageUrl = getNextContentPageUrl(url, p);
+      if (!pageUrl) break;
+      batchPromises.push(
+        fetchHtml(pageUrl, { timeout: 8000 })
+          .then((pageHtml) => extractParagraphs(pageHtml, source.selectors.chapterContent))
+          .catch((err) => {
+            console.error('[chapter] sub-page failed:', pageUrl, err);
+            return null;
+          })
+      );
+    }
+    const results = await Promise.all(batchPromises);
+    for (const paras of results) {
+      if (paras) allParagraphs.push(...paras);
     }
   }
 

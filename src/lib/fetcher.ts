@@ -21,9 +21,10 @@ export class FetcherError extends Error {
   }
 }
 
-export async function fetchHtml(url: string): Promise<string> {
+export async function fetchHtml(url: string, options?: { timeout?: number }): Promise<string> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeoutMs = options?.timeout ?? 15000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {

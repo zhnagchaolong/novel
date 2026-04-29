@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import Image from 'next/image';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, User, BookOpen, BookmarkPlus, BookmarkCheck, Download, Trash2, Loader2 } from 'lucide-react';
 import { decodeBase64Url } from '@/lib/codec';
 import { proxyImage } from '@/lib/image-proxy';
@@ -27,6 +27,7 @@ interface BookPageProps {
 
 export default function BookPage({ params }: BookPageProps) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [bookUrl, setBookUrl] = useState<string>('');
   const [bookData, setBookData] = useState<BookData | null>(null);
   const [chapters, setChapters] = useState<ChapterItem[]>([]);
@@ -40,13 +41,16 @@ export default function BookPage({ params }: BookPageProps) {
   const activeSourceId = useAppStore((state) => state.activeSourceId);
   const isInShelf = bookData ? shelf.some((s) => s.bookUrl === bookData.url) : false;
 
+  // Read source from URL query param, fallback to shelf/history/activeSourceId
+  const urlSourceId = searchParams.get('source');
   const sourceId = useMemo(() => {
+    if (urlSourceId) return urlSourceId;
     const shelfItem = shelf.find((s) => s.bookUrl === bookUrl);
     if (shelfItem?.sourceId) return shelfItem.sourceId;
     const historyItem = history.find((h) => h.bookUrl === bookUrl);
     if (historyItem?.sourceId) return historyItem.sourceId;
     return activeSourceId;
-  }, [shelf, history, bookUrl, activeSourceId]);
+  }, [shelf, history, bookUrl, activeSourceId, urlSourceId]);
 
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
@@ -95,13 +99,14 @@ export default function BookPage({ params }: BookPageProps) {
     }
 
     fetchBook();
-  }, [bookUrl, activeSourceId]);
+  }, [bookUrl, sourceId]);
 
   const handleChapterClick = useCallback(
     (chapter: ChapterItem) => {
-      router.push(`/read/${chapter.id}`);
+      const sourceParam = sourceId ? `?source=${encodeURIComponent(sourceId)}` : '';
+      router.push(`/read/${chapter.id}${sourceParam}`);
     },
-    [router]
+    [router, sourceId]
   );
 
   const handleBack = useCallback(() => {
@@ -173,7 +178,7 @@ export default function BookPage({ params }: BookPageProps) {
     setIsFullyCached(fully);
     setCachedCount(meta.cachedChapterUrls.length);
     setDownloading(false);
-  }, [downloading, bookData, chapters, cachedCount, isFullyCached, activeSourceId]);
+  }, [downloading, bookData, chapters, cachedCount, isFullyCached, sourceId]);
 
   if (error) {
     return (

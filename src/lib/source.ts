@@ -96,7 +96,6 @@ export const BUILTIN_SOURCES: SourceConfig[] = [
       chapterContent: 'article',
       chapterNav: '.nav-bottom a',
       chapterListPages: '.pages .pagination a',
-      chapterContentPages: '.pages .pagination a',
     },
     introCleaners: [
       { pattern: '简介[：:]\\s*', flags: '', replacement: '' },

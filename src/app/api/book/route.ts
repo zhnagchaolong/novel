@@ -8,7 +8,7 @@ import type { BookData, ChapterItem } from '@/types';
 export { type BookData, type ChapterItem };
 
 const MAX_LIST_PAGES = 20;
-const LIST_PAGE_BATCH = 3;
+const LIST_PAGE_BATCH = 5;
 
 function toAbsoluteUrl(href: string, base: string): string {
   if (href.startsWith('http')) return href;

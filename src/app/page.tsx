@@ -98,8 +98,9 @@ export default function Home() {
   );
 
   const handleHistoryClick = useCallback(
-    (chapterUrl: string) => {
-      router.push(`/read/${encodeBase64Url(chapterUrl)}`);
+    (item: { chapterUrl: string; sourceId?: string }) => {
+      const sourceParam = item.sourceId ? `?source=${encodeURIComponent(item.sourceId)}` : '';
+      router.push(`/read/${encodeBase64Url(item.chapterUrl)}${sourceParam}`);
     },
     [router]
   );
@@ -405,7 +406,7 @@ export default function Home() {
                             if (managing) {
                               toggleSelect(item.bookUrl);
                             } else {
-                              handleHistoryClick(item.chapterUrl);
+                              handleHistoryClick(item);
                             }
                           }}
                           managing={managing}
@@ -561,9 +562,11 @@ export default function Home() {
                           if (managing) {
                             toggleSelect(item.bookUrl);
                           } else if (item.currentChapterUrl) {
-                            router.push(`/read/${encodeBase64Url(item.currentChapterUrl)}`);
+                            const sourceParam = item.sourceId ? `?source=${encodeURIComponent(item.sourceId)}` : '';
+                            router.push(`/read/${encodeBase64Url(item.currentChapterUrl)}${sourceParam}`);
                           } else {
-                            router.push(`/book/${encodeBase64Url(item.bookUrl)}`);
+                            const sourceParam = item.sourceId ? `?source=${encodeURIComponent(item.sourceId)}` : '';
+                            router.push(`/book/${encodeBase64Url(item.bookUrl)}${sourceParam}`);
                           }
                         }}
                         managing={managing}
