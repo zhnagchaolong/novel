@@ -755,7 +755,7 @@ export default function ReadPage({ params }: ReadPageProps) {
       className="min-h-screen relative bg-background"
       onClick={handleTap}
     >
-      <ReaderHeader showControls={showControls} loading={loading} chapter={chapter} isOffline={isOffline} />
+      <ReaderHeader showControls={showControls} loading={loading} chapter={chapter} isOffline={isOffline} sourceId={sourceId} />
       <ReaderContent loading={loading} chapter={chapter} onNavigateChapter={navigateToChapter} />
       <ReaderControls
         showControls={showControls}

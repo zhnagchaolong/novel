@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAllSources } from '@/lib/source';
 
-// Dynamically allow all configured source domains so custom sources work too.
-const ALLOWED_IMAGE_DOMAINS = getAllSources().flatMap((s) => [
-  new URL(s.base).hostname,
-  ...s.domainAliases,
-]);
+function getAllowedImageDomains(): string[] {
+  return getAllSources().flatMap((s) => [
+    new URL(s.base).hostname,
+    ...s.domainAliases,
+  ]);
+}
 
 function isAllowedImageUrl(url: string): boolean {
   try {
@@ -17,7 +18,8 @@ function isAllowedImageUrl(url: string): boolean {
     if (port && port !== '80' && port !== '443') return false;
 
     const host = urlObj.hostname.toLowerCase();
-    return ALLOWED_IMAGE_DOMAINS.some(
+    const allowedDomains = getAllowedImageDomains();
+    return allowedDomains.some(
       (domain) => host === domain.toLowerCase() || host.endsWith(`.${domain.toLowerCase()}`)
     );
   } catch {

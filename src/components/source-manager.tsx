@@ -161,7 +161,7 @@ function SourceManageDialog({ open, onOpenChange }: { open: boolean; onOpenChang
     setEditing(null);
     setIsAdding(false);
     setShowAdvanced(false);
-  }, [editing, isAdding, addCustomSource, updateCustomSource]);
+  }, [editing, isAdding, addCustomSource, updateCustomSource, customSources]);
 
   const startAdd = () => {
     setIsAdding(true);

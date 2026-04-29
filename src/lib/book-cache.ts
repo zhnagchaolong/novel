@@ -42,9 +42,14 @@ export async function getCachedChapterCount(bookUrl: string): Promise<number> {
   return meta?.cachedChapterUrls.length || 0;
 }
 
+const CACHE_META_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
 export async function isBookFullyCached(bookUrl: string): Promise<boolean> {
   const meta = await getBookCacheMeta(bookUrl);
   if (!meta) return false;
+  // If the cache meta is stale (e.g. book has been updated with new chapters),
+  // treat it as not fully cached so the UI can refresh.
+  if (Date.now() - meta.updatedAt > CACHE_META_TTL_MS) return false;
   return meta.cachedChapterUrls.length >= meta.totalChapters && meta.totalChapters > 0;
 }
 

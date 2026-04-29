@@ -11,9 +11,10 @@ interface ReaderHeaderProps {
   loading: boolean;
   chapter: ChapterData | null;
   isOffline: boolean;
+  sourceId?: string;
 }
 
-export const ReaderHeader = memo(function ReaderHeader({ showControls, loading, chapter, isOffline }: ReaderHeaderProps) {
+export const ReaderHeader = memo(function ReaderHeader({ showControls, loading, chapter, isOffline, sourceId }: ReaderHeaderProps) {
   const router = useRouter();
 
   return (
@@ -38,7 +39,8 @@ export const ReaderHeader = memo(function ReaderHeader({ showControls, loading, 
             onClick={(e) => {
               e.stopPropagation();
               if (chapter?.tocUrl) {
-                router.push(`/book/${encodeBase64Url(chapter.tocUrl)}`);
+                const sourceParam = sourceId ? `?source=${encodeURIComponent(sourceId)}` : '';
+                router.push(`/book/${encodeBase64Url(chapter.tocUrl)}${sourceParam}`);
               }
             }}
             className="text-xs text-muted-foreground truncate hover:text-primary transition-colors block w-full"

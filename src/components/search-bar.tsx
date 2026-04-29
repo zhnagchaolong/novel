@@ -51,14 +51,7 @@ export function SearchBar({
     [query, loading, onSearch]
   );
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Enter') {
-        handleSubmit(e);
-      }
-    },
-    [handleSubmit]
-  );
+  // Note: form onSubmit already handles Enter key; no need for onKeyDown.
 
   const handleHistoryClick = useCallback(
     (item: string) => {
@@ -84,7 +77,6 @@ export function SearchBar({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={handleKeyDown}
           onFocus={() => setShowHistory(true)}
           placeholder={placeholder}
           className="pl-10 pr-10 h-11 bg-popover border-border/60 rounded-full text-foreground placeholder:text-muted-foreground/60 focus-visible:ring-1 focus-visible:ring-ring transition-shadow"
