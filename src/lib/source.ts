@@ -5,6 +5,7 @@ export interface SourceConfig {
   domainAliases: string[];
   searchPath: string;
   searchKeyName?: string;
+  searchPageKeyName?: string;
   searchMethod?: 'get' | 'post';
   /** Template for cover URL, e.g. '/images/{catId}/{bookId}/{bookId}s.jpg' */
   coverTemplate?: string;
@@ -30,6 +31,8 @@ export interface SourceConfig {
     chapterNav: string;
     /** Selector for chapter-list pagination links (e.g. '.pages .pagination a') */
     chapterListPages?: string;
+    /** Skip chapter links that are inside these ancestor elements (e.g. 'dt') */
+    chapterListSkip?: string;
     /** Selector for chapter-content pagination links (e.g. '.pages .pagination a') */
     chapterContentPages?: string;
   };
@@ -64,6 +67,7 @@ export const BUILTIN_SOURCES: SourceConfig[] = [
       bookCover: '#fmimg img',
       chapterList: '#list dd a',
       chapterFallbacks: ['#catalog a', '.catalog li a', '#mlist a', '.chapter-item a', 'dl dd a', '#list a'],
+      chapterListSkip: 'dt',
       chapterContent: '#content',
       chapterNav: '.bottem1 a, .bottem a, #footlink a, .link a',
     },

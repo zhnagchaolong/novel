@@ -61,7 +61,8 @@ export default function ReadPage({ params }: ReadPageProps) {
   const [cachedUrls, setCachedUrls] = useState<Set<string>>(new Set());
   const [autoReading, setAutoReading] = useState(false);
   const [autoReadingSpeed, setAutoReadingSpeed] = useState(1.0);
-  const autoReadingRef = useRef<NodeJS.Timeout | null>(null);
+  const blockRules = useAppStore((state) => state.settings.blockRules);
+  const autoReadingRef = useRef<number | null>(null);
 
   const fontSize = useAppStore((state) => state.settings.fontSize);
   const fontFamily = useAppStore((state) => state.settings.fontFamily);
@@ -238,7 +239,6 @@ export default function ReadPage({ params }: ReadPageProps) {
       if (!countedChapterRef.current.has(data.url)) {
         countedChapterRef.current.add(data.url);
         const dateKey = new Date().toISOString().slice(0, 10);
-        const blockRules = useAppStore.getState().settings.blockRules;
         const wordCount = getActualWordCount(data.content, blockRules);
         addReadingWords(dateKey, data.url, wordCount);
       }
@@ -523,7 +523,6 @@ export default function ReadPage({ params }: ReadPageProps) {
     for (const url of urlsToExport) {
       const data = await getCachedChapter(url);
       if (!data) continue;
-      const blockRules = useAppStore.getState().settings.blockRules;
       const processedContent = data.content
         .filter((p) => !isPhraseBlocked(p, blockRules))
         .map((p) => removeBlockedKeywords(p, blockRules));
@@ -578,11 +577,11 @@ export default function ReadPage({ params }: ReadPageProps) {
       }
 
       // Continue scrolling
-      autoReadingRef.current = requestAnimationFrame(scroll) as unknown as NodeJS.Timeout;
+      autoReadingRef.current = requestAnimationFrame(scroll);
     };
 
     // Start scrolling
-    autoReadingRef.current = requestAnimationFrame(scroll) as unknown as NodeJS.Timeout;
+    autoReadingRef.current = requestAnimationFrame(scroll);
   }, [autoReading, autoReadingSpeed, chapter?.nextUrl, navigateToChapter]);
 
   const handleToggleAutoReading = useCallback(() => {
@@ -680,13 +679,13 @@ export default function ReadPage({ params }: ReadPageProps) {
       handleAutoReading();
     } else {
       if (autoReadingRef.current) {
-        cancelAnimationFrame(autoReadingRef.current as unknown as number);
+        cancelAnimationFrame(autoReadingRef.current);
         autoReadingRef.current = null;
       }
     }
     return () => {
       if (autoReadingRef.current) {
-        cancelAnimationFrame(autoReadingRef.current as unknown as number);
+        cancelAnimationFrame(autoReadingRef.current);
         autoReadingRef.current = null;
       }
     };

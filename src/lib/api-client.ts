@@ -29,7 +29,9 @@ export const api = {
   },
 
   /** Search for books across sources */
-  search(query: string, source: string): Promise<{ results: SearchResult[] }> {
-    return get('/api/search', { q: query, source });
+  search(query: string, source: string, page?: number): Promise<{ results: SearchResult[]; hasMore: boolean }> {
+    const params: Record<string, string> = { q: query, source };
+    if (page && page > 1) params.page = String(page);
+    return get('/api/search', params);
   },
 };

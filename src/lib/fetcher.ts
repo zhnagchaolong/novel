@@ -21,7 +21,21 @@ export class FetcherError extends Error {
   }
 }
 
+// In-flight request deduplication: same URL shares one Promise
+const inFlight = new Map<string, Promise<string>>();
+
 export async function fetchHtml(url: string, options?: { timeout?: number }): Promise<string> {
+  const existing = inFlight.get(url);
+  if (existing) return existing;
+
+  const promise = doFetchHtml(url, options).finally(() => {
+    inFlight.delete(url);
+  });
+  inFlight.set(url, promise);
+  return promise;
+}
+
+async function doFetchHtml(url: string, options?: { timeout?: number }): Promise<string> {
   const controller = new AbortController();
   const timeoutMs = options?.timeout ?? 15000;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);

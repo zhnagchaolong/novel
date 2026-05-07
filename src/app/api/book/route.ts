@@ -42,7 +42,9 @@ function extractChaptersFromHtml(
       const href = $a.attr('href') || '';
 
       if (!chapterTitle || href === 'javascript:;' || href === '#' || href === '') return;
-      if (selector === '#list a' && $a.closest('dt').length > 0) return;
+      // Skip items inside excluded ancestors (e.g. xbiquge puts section headers in <dt>)
+      const skipAncestor = source.selectors.chapterListSkip;
+      if (skipAncestor && $a.closest(skipAncestor).length > 0) return;
 
       const chapterUrl = toAbsoluteUrl(href, bookUrl);
       if (seen.has(chapterUrl)) return;

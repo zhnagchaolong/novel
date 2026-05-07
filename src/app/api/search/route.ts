@@ -135,9 +135,15 @@ export async function GET(request: NextRequest) {
 
   const SEARCH_BASE = source.base + source.searchPath;
   const searchKeyName = source.searchKeyName || 'searchkey';
+  const page = parseInt(searchParams.get('page') || '1', 10);
 
   try {
-    const searchUrl = `${SEARCH_BASE}?${searchKeyName}=${encodeURIComponent(q)}`;
+    let searchUrl = `${SEARCH_BASE}?${searchKeyName}=${encodeURIComponent(q)}`;
+    // Append page parameter if supported by the source
+    if (page > 1) {
+      const pageParam = source.searchPageKeyName || 'page';
+      searchUrl += `&${pageParam}=${page}`;
+    }
     console.log('[search] fetching:', searchUrl);
     const html = await fetchHtml(searchUrl);
     const $ = loadCheerio(html);
@@ -153,10 +159,15 @@ export async function GET(request: NextRequest) {
       results.push(result);
     });
 
+    // Heuristic: if we got a full page of results, assume there are more pages.
+    // Most sources show 10-20 results per page.
+    const hasMore = results.length >= 8;
+
     return NextResponse.json({
       query: q,
       count: results.length,
       results,
+      hasMore,
     });
   } catch (err: unknown) {
     console.error('[API /search]', err);

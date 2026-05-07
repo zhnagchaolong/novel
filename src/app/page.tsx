@@ -43,6 +43,9 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Batch operation state
   const [managing, setManaging] = useState(false);
@@ -72,19 +75,27 @@ export default function Home() {
   const updateShelfProgress = useAppStore((state) => state.updateShelfProgress);
   const activeSourceId = useAppStore((state) => state.activeSourceId);
 
-  const handleSearch = useCallback(async (query: string) => {
+  const handleSearch = useCallback(async (query: string, page = 1) => {
+    if (page === 1) {
+      setResults([]);
+      setSearchPage(1);
+      setSearchHasMore(false);
+    }
     setLoading(true);
     setError(null);
     setSearched(true);
     setActiveTab('search');
-    addSearchHistory(query);
+    setSearchQuery(query);
+    if (page === 1) addSearchHistory(query);
 
     try {
-      const data = await api.search(query, activeSourceId);
-      setResults(data.results);
+      const data = await api.search(query, activeSourceId, page);
+      setResults((prev) => (page === 1 ? data.results : [...prev, ...data.results]));
+      setSearchHasMore(data.hasMore);
+      setSearchPage(page);
     } catch (err) {
       setError(err instanceof Error ? err.message : '网络异常，请重试');
-      setResults([]);
+      if (page === 1) setResults([]);
     } finally {
       setLoading(false);
     }
@@ -249,6 +260,7 @@ export default function Home() {
             if (cancelled) return;
             try {
               const data = await api.book(bookUrl, sourceIdMap.get(bookUrl) || activeSourceId);
+              if (cancelled) return;
               const author = data.bookData.author;
               if (author) {
                 updateShelfProgress(bookUrl, { author });
@@ -352,6 +364,15 @@ export default function Home() {
                 {results.map((book) => (
                   <BookCard key={book.id} book={book} onClick={handleBookClick} />
                 ))}
+                {searchHasMore && (
+                  <button
+                    onClick={() => handleSearch(searchQuery, searchPage + 1)}
+                    disabled={loading}
+                    className="w-full py-2.5 text-xs text-muted-foreground hover:text-foreground bg-muted hover:bg-border rounded-md transition-colors disabled:opacity-50"
+                  >
+                    {loading ? '加载中...' : '加载更多'}
+                  </button>
+                )}
               </div>
             )}
             {!searched && (
